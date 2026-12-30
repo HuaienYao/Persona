@@ -154,3 +154,13 @@ class WebUITest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class LaunchSplashTest(unittest.TestCase):
+    def test_splash_markup_and_guards(self):
+        html = webui.HTML
+        self.assertIn('id="splash"', html)
+        self.assertIn("prefers-reduced-motion", html)
+        self.assertIn('addEventListener("click",finish)', html)
+        self.assertIn('addEventListener("keydown",finish', html)
+        self.assertIn("setTimeout(finish,1600)", html)
+        self.assertIn("千人千面", html)

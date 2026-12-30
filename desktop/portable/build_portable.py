@@ -8,7 +8,7 @@ PY_FILES = ["app.py", "webui.py", "cdp.py", "ipquality.py", "appearance.py",
             "cloudsync.py", "aesgcm.py", "nodeparse.py", "proxypool.py",
             "singboxcore.py", "syncformat.py"]
 
-WIN_README = """# 千面 Persona 电脑版 · Windows 绿色免装版（v0.5.3）
+WIN_README = """# 千面 Persona 电脑版 · Windows 绿色免装版（v0.5.4）
 
 **用法**：完整解压到一个文件夹（不要只拷出 exe），双击 **千面.exe**。
 不用装 Python（包内带 Python 3.12 运行时，来源 astral-sh/python-build-standalone
@@ -33,7 +33,7 @@ WIN_README = """# 千面 Persona 电脑版 · Windows 绿色免装版（v0.5.3�
   未实测）。
 """
 
-MAC_README = """# 千面 Persona 电脑版 · Mac 绿色免装版（v0.5.3）
+MAC_README = """# 千面 Persona 电脑版 · Mac 绿色免装版（v0.5.4）
 
 **用法**：完整解压，双击 **千面.app**。不用装 Python（包内带 Python 3.12
 运行时，来源 astral-sh/python-build-standalone 官方发布，构建时已校验

@@ -44,6 +44,7 @@ public class TestMain {
         testAppearanceAndStrings();
         testGroupNoteCookie();
         testIpQualityAndPool();
+        testLaunchAnim();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -1608,4 +1609,23 @@ public class TestMain {
                 picked.proxyLink.startsWith("vless://"));
     }
 
+
+    static void testLaunchAnim() {
+        System.out.println("== LaunchAnim (v0.5.4) ==");
+        check("phase before start", LaunchAnimLogic.phase(0.1f,0.3f,0.6f)==0f);
+        check("phase after end", LaunchAnimLogic.phase(0.9f,0.3f,0.6f)==1f);
+        check("phase midpoint", Math.abs(LaunchAnimLogic.phase(0.45f,0.3f,0.6f)-0.5f)<0.001f);
+        check("easeOut endpoints", LaunchAnimLogic.easeOut(0f)==0f && LaunchAnimLogic.easeOut(1f)==1f);
+        check("easeOut fast start", LaunchAnimLogic.easeOut(0.5f)>0.8f);
+        check("easeOutBack overshoots", LaunchAnimLogic.easeOutBack(0.7f)>1f);
+        check("easeOutBack lands", Math.abs(LaunchAnimLogic.easeOutBack(1f)-1f)<0.001f);
+        eq("duration scale 1", LaunchAnimLogic.durationMs(1f), 1800L);
+        eq("duration scale 0 skips", LaunchAnimLogic.durationMs(0f), 0L);
+        eq("duration capped", LaunchAnimLogic.durationMs(10f), 2700L);
+        check("cold start plays", LaunchAnimLogic.shouldPlay(false,false,1f));
+        check("no replay in process", !LaunchAnimLogic.shouldPlay(true,false,1f));
+        check("no replay on recreate", !LaunchAnimLogic.shouldPlay(false,true,1f));
+        check("reduce motion skips", !LaunchAnimLogic.shouldPlay(false,false,0f));
+        check("reveal near end", LaunchAnimLogic.REVEAL_AT>0.7f && LaunchAnimLogic.REVEAL_AT<1f);
+    }
 }

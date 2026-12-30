@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""千面 Persona 电脑版 Web UI（v0.5.3 小修：界面按手机版重做）。
+"""千面 Persona 电脑版 Web UI（v0.5.4：界面按手机版重做）。
 
 标准库本地服务：只监听 127.0.0.1 随机端口，随机 token 校验，
 用本机 Chrome/Edge 的 --app 窗口打开（无浏览器时回退系统默认浏览器）。
@@ -1210,8 +1210,86 @@ box-shadow:0 16px 44px rgba(10,8,40,.24);padding:7px;z-index:20;min-width:185px;
 .sw.on{border-color:var(--text)}
 .msg{background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:10px 14px;margin:8px 0;font-size:13.5px;line-height:1.6}
 select.sort{width:auto;border-radius:999px;font-weight:600;box-shadow:var(--shadow)}
+
+/* ---- launch splash (v0.5.4): particles, fanning cards, glowing
+   fingerprint, shine wordmark, then fade into the main UI ---- */
+#splash{position:fixed;inset:0;z-index:200;display:grid;place-items:center;overflow:hidden;
+background:radial-gradient(720px 460px at 50% 42%,rgba(255,255,255,.20),transparent 65%),
+linear-gradient(135deg,#2B1055,var(--accent) 55%,#3D5AFE);color:#fff;cursor:pointer;
+transition:opacity .38s ease,transform .38s ease}
+#splash.bye{opacity:0;transform:translateY(26px);pointer-events:none}
+#splash .stars{position:absolute;inset:0}
+#splash .star{position:absolute;width:3px;height:3px;border-radius:50%;background:#fff;
+box-shadow:0 0 8px rgba(255,255,255,.9);animation:starIn .9s cubic-bezier(.22,.8,.3,1) both,twinkle 1.1s .9s ease-in-out infinite alternate}
+@keyframes starIn{from{transform:translate(var(--dx),var(--dy)) scale(.4);opacity:0}
+to{transform:translate(0,0) scale(1);opacity:.95}}
+@keyframes twinkle{from{opacity:.45}to{opacity:1}}
+#splash .stage{position:relative;text-align:center;animation:pushIn 1.6s cubic-bezier(.22,.8,.3,1) both}
+@keyframes pushIn{from{transform:scale(1.07)}to{transform:scale(1)}}
+#splash .cards{position:relative;width:132px;height:143px;margin:0 auto}
+#splash .lcard{position:absolute;inset:0;border-radius:29px;box-shadow:0 22px 44px rgba(10,6,50,.38)}
+#splash .lc1{background:#2B1055;animation:fan1 1.25s cubic-bezier(.22,.9,.3,1) both}
+#splash .lc2{background:#3D5AFE;animation:fan2 1.25s cubic-bezier(.22,.9,.3,1) both}
+#splash .lc3{background:linear-gradient(135deg,#fff,#E9E6FF);display:grid;place-items:center;
+animation:fan3 1.25s cubic-bezier(.22,.9,.3,1) both}
+@keyframes fan1{0%{transform:translateY(120px) rotate(0);opacity:0}
+45%{transform:translate(-74px,10px) rotate(-22deg);opacity:1}
+100%{transform:translate(20px,-20px) rotate(6deg);opacity:1}}
+@keyframes fan2{0%{transform:translateY(120px);opacity:0}
+45%{transform:translate(0,-18px);opacity:1}
+100%{transform:translate(10px,-10px) rotate(3deg);opacity:1}}
+@keyframes fan3{0%{transform:translateY(120px) rotate(0) scaleX(1);opacity:0}
+30%{transform:translate(74px,10px) rotate(22deg) scaleX(.14);opacity:1}
+60%{transform:translate(30px,2px) rotate(9deg) scaleX(.85)}
+100%{transform:translate(0,0) rotate(0) scaleX(1);opacity:1}}
+#splash .ring{position:absolute;left:50%;top:50%;width:150px;height:150px;margin:-75px;
+border:2px solid rgba(255,255,255,.5);border-radius:50%;opacity:0;
+animation:ringPulse 1s .75s ease-out both}
+#splash .ring.r2{animation-delay:1.02s}
+@keyframes ringPulse{0%{transform:scale(.55);opacity:.55}100%{transform:scale(1.9);opacity:0}}
+#splash svg.fp{width:86px;height:93px;overflow:visible}
+#splash svg.fp path{fill:none;stroke:#2B1055;stroke-width:5;stroke-linecap:round;
+stroke-dasharray:340;stroke-dashoffset:340;filter:drop-shadow(0 0 5px rgba(108,92,231,.85));
+animation:fpDraw .65s ease-out both}
+#splash svg.fp path:nth-child(1){animation-delay:.55s}
+#splash svg.fp path:nth-child(2){animation-delay:.70s}
+#splash svg.fp path:nth-child(3){animation-delay:.85s}
+#splash svg.fp path:nth-child(4){animation-delay:1.0s}
+#splash svg.fp line{stroke:#2B1055;stroke-width:6;stroke-linecap:round;
+stroke-dasharray:60;stroke-dashoffset:60;animation:fpDraw .35s 1.12s ease-out both}
+@keyframes fpDraw{to{stroke-dashoffset:0}}
+#splash .word{margin-top:34px;font-size:42px;font-weight:800;letter-spacing:3px;position:relative;
+display:inline-block;overflow:hidden;animation:wordUp .55s .85s cubic-bezier(.22,.9,.3,1) both}
+#splash .word small{font-size:16px;letter-spacing:7px;margin-left:14px;font-weight:700;opacity:.92}
+#splash .word::after{content:"";position:absolute;inset:0;
+background:linear-gradient(105deg,transparent 32%,rgba(255,255,255,.75) 50%,transparent 68%);
+transform:translateX(-130%);animation:shine .7s 1.12s ease both}
+@keyframes shine{to{transform:translateX(130%)}}
+@keyframes wordUp{from{opacity:0;transform:translateY(26px)}to{opacity:1;transform:none}}
+#splash .slogan{margin-top:9px;font-size:14px;opacity:.85;letter-spacing:1px;
+animation:wordUp .55s 1.02s cubic-bezier(.22,.9,.3,1) both}
+body.just-launched .card{animation:cardPop .5s cubic-bezier(.2,1.25,.35,1) both}
+body.just-launched .card:nth-child(2){animation-delay:.07s}
+body.just-launched .card:nth-child(3){animation-delay:.14s}
+body.just-launched .card:nth-child(4){animation-delay:.21s}
+body.just-launched .card:nth-child(n+5){animation-delay:.28s}
+@keyframes cardPop{from{opacity:0;transform:translateY(34px) scale(.97)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body>
+<div id="splash" role="presentation" aria-hidden="true">
+<div class="stars" id="splash-stars"></div>
+<div class="stage"><div class="cards">
+<div class="ring"></div><div class="ring r2"></div>
+<div class="lcard lc1"></div><div class="lcard lc2"></div>
+<div class="lcard lc3"><svg class="fp" viewBox="0 0 100 108">
+<path d="M14 92 V54 a36 39 0 0 1 72 0 V92"/>
+<path d="M26 96 V56 a24 26 0 0 1 48 0 V96"/>
+<path d="M38 99 V58 a12 13 0 0 1 24 0 V99"/>
+<path d="M50 62 v37"/><line x1="50" y1="34" x2="50" y2="58"/>
+</svg></div></div>
+<div class="word">千面<small>PERSONA</small></div>
+<div class="slogan">千人千面 · 每个账号一张独立的脸</div>
+</div></div>
 <header><div class="hrow">
 <div class="logo">千</div>
 <div><h1>千面<small>PERSONA</small></h1><div class="hstats" id="hstats"></div></div>
@@ -1703,6 +1781,26 @@ function openSettings(){const st=S.settings;
  <button class="btn primary" onclick="closeSheet()">关闭</button></div>`);}
 async function saveSettings(patch){const d=await act("settings",
  {...S.settings,...patch},false);S.settings=d.settings;await load();openSettings();}
+
+/* launch splash (v0.5.4): ~1.6s, click/key to skip, reduced-motion skips */
+(function(){const sp=document.getElementById("splash");if(!sp)return;
+ if(matchMedia("(prefers-reduced-motion: reduce)").matches){sp.remove();return;}
+ const box=document.getElementById("splash-stars");
+ for(let i=0;i<110;i++){const d=document.createElement("i");d.className="star";
+  const a=Math.random()*6.283,r=150+Math.random()*46;
+  d.style.left=`calc(50% + ${Math.cos(a)*r}px)`;d.style.top=`calc(42% + ${Math.sin(a)*r}px)`;
+  d.style.setProperty("--dx",(Math.random()*110-55)+"vw");
+  d.style.setProperty("--dy",(Math.random()*110-55)+"vh");
+  d.style.animationDelay=(Math.random()*.25)+"s,"+(.9+Math.random()*.5)+"s";
+  const sz=2+Math.random()*2.6;d.style.width=d.style.height=sz+"px";box.appendChild(d);}
+ let done=false;
+ const finish=()=>{if(done)return;done=true;
+  document.body.classList.add("just-launched");
+  sp.classList.add("bye");setTimeout(()=>sp.remove(),420);
+  setTimeout(()=>document.body.classList.remove("just-launched"),1400);};
+ sp.addEventListener("click",finish);
+ addEventListener("keydown",finish,{once:true});
+ setTimeout(finish,1600);})();
 setInterval(()=>api("heartbeat").catch(()=>{}),3000);api("heartbeat").catch(()=>{});
 setInterval(()=>{if(!document.getElementById("mask").classList.contains("show")
  &&!document.querySelector(".menu"))load().catch(()=>{});},6000);

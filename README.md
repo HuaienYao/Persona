@@ -9,7 +9,7 @@
 
 安卓指纹浏览器 + Windows/macOS 电脑配套 · 不限环境 · 强隔离 · 占用极小 · 无账号无遥测
 
-[![Version](https://img.shields.io/badge/version-v0.5.3-6d4bd8)](#版本历程)
+[![Version](https://img.shields.io/badge/version-v0.5.4-6d4bd8)](#版本历程)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84)](#安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](#许可证)
 
@@ -49,7 +49,7 @@
 
 安装包在 [`releases/`](releases/) 目录。两版同包名（`com.hirosi.fpbrowser`）同签名，可覆盖安装切换、数据保留。要求 Android 8.0+；full 版仅 arm64-v8a。APK 为自签名侧载，不在应用商店上架：下载后点开安装，按系统提示允许「安装未知应用」即可。
 
-> 历史版本说明：开发过程中各版本 APK 以同名文件覆盖交付，未单独留存；本仓库 `releases/` 为当前 v0.5.3，版本演进见 [CHANGELOG.md](CHANGELOG.md)。
+> 历史版本说明：开发过程中各版本 APK 以同名文件覆盖交付，未单独留存；本仓库 `releases/` 为当前 v0.5.4，版本演进见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 电脑版（Windows / macOS）
 
@@ -104,7 +104,7 @@ cd desktop && python3 -m unittest discover tests
 
 ## 版本历程
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.3**（2026-12-30）。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.4**（2026-12-31）。
 
 ## 许可证
 

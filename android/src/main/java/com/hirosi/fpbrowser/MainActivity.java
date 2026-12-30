@@ -153,6 +153,9 @@ public class MainActivity extends Activity {
     // v0.4.0 叠号式界面：账号首页覆盖层 + 浏览器页
     private LinearLayout homePage;
     private LinearLayout homeCards;
+    private FrameLayout rootView;
+    private LaunchAnimView launchAnim;
+    private static boolean launchAnimPlayed; // cold start only, per process
     private TextView homeSubtitle;
     private EditText homeSearch;
     private LinearLayout homeChips;
@@ -250,6 +253,7 @@ public class MainActivity extends Activity {
         multiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
         docStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
         buildUi();
+        maybePlayLaunchAnim(savedInstanceState != null);
         registerBackCallback();
         String start = AccountLogic.sanitizeLastUrl(current);
         if (start.isEmpty()) start = SelfCheck.URL;
@@ -261,6 +265,66 @@ public class MainActivity extends Activity {
         refreshApprovalBanner();
         // Cloud auto-sync: pull-merge shortly after launch (cloud newer only).
         approvalHandler.postDelayed(() -> maybeAutoSyncPull("启动"), 1500);
+    }
+
+    /**
+     * Launch animation (v0.5.4): cold start only, tap to skip, honours the
+     * system animator scale (0 = animations off -> skip entirely). It is a
+     * pure overlay: data loading / first page load proceed underneath.
+     */
+    private void maybePlayLaunchAnim(boolean hasSavedState) {
+        float scale = 1f;
+        try {
+            scale = Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        } catch (Exception ignored) {}
+        if (!LaunchAnimLogic.shouldPlay(launchAnimPlayed, hasSavedState,
+                scale) || rootView == null) {
+            return;
+        }
+        launchAnimPlayed = true;
+        launchAnim = new LaunchAnimView(this, palette(), t("slogan"),
+                new LaunchAnimView.Callback() {
+                    @Override public void onReveal() { staggerHomeIn(); }
+                    @Override public void onFinish() {
+                        if (launchAnim != null
+                                && launchAnim.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) launchAnim.getParent())
+                                    .removeView(launchAnim);
+                        }
+                        launchAnim = null;
+                    }
+                });
+        launchAnim.setElevation(dp(24));
+        rootView.addView(launchAnim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        launchAnim.start(LaunchAnimLogic.durationMs(scale));
+    }
+
+    /** Home account cards + FAB pop in one by one as the splash fades. */
+    private void staggerHomeIn() {
+        if (homeCards != null) {
+            int n = Math.min(homeCards.getChildCount(), 8);
+            for (int i = 0; i < n; i++) {
+                View card = homeCards.getChildAt(i);
+                card.setAlpha(0f);
+                card.setTranslationY(dp(34));
+                card.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(i * 70L).setDuration(420)
+                        .setInterpolator(new OvershootInterpolator(1.1f))
+                        .start();
+            }
+        }
+        if (homeFab != null) {
+            homeFab.setScaleX(0.6f);
+            homeFab.setScaleY(0.6f);
+            homeFab.setAlpha(0f);
+            homeFab.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    .setStartDelay(260).setDuration(380)
+                    .setInterpolator(new OvershootInterpolator(1.6f))
+                    .start();
+        }
     }
 
     @Override protected void onPause() {
@@ -289,6 +353,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (launchAnim != null) launchAnim.cancel();
         approvalHandler.removeCallbacks(approvalPoll);
         cleanupHiddenQuota();
         destroyAllWebViews();
@@ -1389,6 +1454,7 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         root.setBackgroundColor(cBg());
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
