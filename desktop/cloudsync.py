@@ -284,11 +284,11 @@ def remote_status(worker_url, sync_id, password, timeout=TIMEOUT,
 
 
 def push(worker_url, sync_id, password, profiles, groups,
-         timeout=TIMEOUT, opener=None):
-    """把本机全部环境+群组加密上传。返回 {updated_at, env_count, ...}。"""
+         timeout=TIMEOUT, opener=None, proxy_pool=None):
+    """把本机全部环境+群组（+代理池）加密上传。返回 {updated_at, env_count, ...}。"""
     url, warning = validate_credentials(worker_url, sync_id, password)
     plain = syncformat.build_export(profiles, include_cookies=True,
-                                    groups=groups)
+                                    groups=groups, proxy_pool=proxy_pool)
     encrypted = syncformat.encrypt_text(plain, password)
     updated_at = syncformat.now_ms()
     body = {"blob": base64.b64encode(encrypted.encode("utf-8")).decode(),
@@ -299,7 +299,9 @@ def push(worker_url, sync_id, password, profiles, groups,
     if status not in (200, 201, 204):
         raise CloudSyncError(f"上传失败（HTTP {status}），请稍后重试。")
     return {"updated_at": updated_at, "env_count": len(profiles),
-            "group_count": len(groups or []), "warning": warning}
+            "group_count": len(groups or []),
+            "pool_node_count": len((proxy_pool or {}).get("nodes") or []),
+            "warning": warning}
 
 
 def pull_plain(worker_url, sync_id, password, timeout=TIMEOUT, opener=None):
@@ -326,11 +328,13 @@ def pull_plain(worker_url, sync_id, password, timeout=TIMEOUT, opener=None):
                    "warning": warning}
 
 
-def merge_cloud_payload(profiles, groups, plain_text):
+def merge_cloud_payload(profiles, groups, plain_text, proxy_pool=None):
     """把解密后的同步明文合并进本机：环境按 UUID 匹配、updatedAt 较新者
     覆盖、较旧/相同保留本机、新 UUID 新增；群组复用 merge_groups
     （名称/成员较新者胜、消息按 id 去重合并）。
-    返回 (merged_profiles, merged_groups, stats)。"""
+    返回 (merged_profiles, merged_groups, stats)；传入 proxy_pool 时
+    返回 (merged_profiles, merged_groups, merged_pool, stats)，
+    stats["proxy_pool"] 为代理池合并统计。"""
     envs = syncformat.parse_export(plain_text)
     by_uuid = {syncformat.profile_uuid(p): p for p in profiles}
     to_apply, kept = [], 0
@@ -348,21 +352,31 @@ def merge_cloud_payload(profiles, groups, plain_text):
     merged_groups, group_stats = syncformat.merge_groups(
         groups or [], incoming_groups)
     stats["groups"] = group_stats
-    return merged, merged_groups, stats
+    if proxy_pool is None:
+        return merged, merged_groups, stats
+    merged_pool, pool_stats = syncformat.merge_proxy_pool(
+        proxy_pool, syncformat.parse_proxy_pool(plain_text))
+    stats["proxy_pool"] = pool_stats
+    return merged, merged_groups, merged_pool, stats
 
 
 def pull_and_merge(worker_url, sync_id, password, profiles, groups,
-                   timeout=TIMEOUT, opener=None):
+                   timeout=TIMEOUT, opener=None, proxy_pool=None):
     """下载+解密+合并。远端无数据返回 None，否则
-    (merged_profiles, merged_groups, stats, meta)。"""
+    (merged_profiles, merged_groups, stats, meta)；传入 proxy_pool 时
+    (merged_profiles, merged_groups, merged_pool, stats, meta)。"""
     got = pull_plain(worker_url, sync_id, password, timeout=timeout,
                      opener=opener)
     if got is None:
         return None
     plain, meta = got
-    merged, merged_groups, stats = merge_cloud_payload(
-        profiles, groups, plain)
-    return merged, merged_groups, stats, meta
+    if proxy_pool is None:
+        merged, merged_groups, stats = merge_cloud_payload(
+            profiles, groups, plain)
+        return merged, merged_groups, stats, meta
+    merged, merged_groups, merged_pool, stats = merge_cloud_payload(
+        profiles, groups, plain, proxy_pool=proxy_pool)
+    return merged, merged_groups, merged_pool, stats, meta
 
 
 def delete_remote(worker_url, sync_id, password, timeout=TIMEOUT,

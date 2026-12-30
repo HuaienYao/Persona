@@ -15,5 +15,6 @@ SRC="$ROOT/src/main/java/com/hirosi/fpbrowser"
   "$SRC/Env.java" "$SRC/NodeParser.java" "$SRC/SyncCrypto.java" \
   "$SRC/SyncFormat.java" "$SRC/FingerprintScript.java" "$SRC/LocalProxy.java" \
   "$SRC/SelfCheck.java" "$SRC/AccountLogic.java" "$SRC/GroupChat.java" \
-  "$SRC/CloudSync.java" "$SRC/CookieImport.java" "$SRC/Appearance.java" "$SRC/Strings.java" "$ROOT/tests/TestMain.java"
+  "$SRC/CloudSync.java" "$SRC/CookieImport.java" "$SRC/IpQuality.java" \
+  "$SRC/ProxyPool.java" "$SRC/Appearance.java" "$SRC/Strings.java" "$ROOT/tests/TestMain.java"
 "$JDK/bin/java" -cp "$OUT:$JSON_JAR" TestMain "${1:-$ROOT/tests/cross-sample}"

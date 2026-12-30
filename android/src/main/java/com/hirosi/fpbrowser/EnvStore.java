@@ -17,6 +17,8 @@ public class EnvStore {
     private final File file;
     public final List<Env> envs = new ArrayList<>();
     public final List<GroupChat> groups = new ArrayList<>();
+    /** Proxy pool: saved nodes + subscriptions (v0.5.3). */
+    public ProxyPool.Pool pool = new ProxyPool.Pool();
     public String currentUuid;
     /** Keep-alive WebView pool size, 1..5 (default 3; 1 = single mode). */
     public int keepAliveCount = 3;
@@ -68,6 +70,7 @@ public class EnvStore {
                     if (go != null) groups.add(GroupChat.fromJson(go));
                 }
             }
+            pool = ProxyPool.Pool.fromJson(root.optJSONObject("proxyPool"));
             JSONArray arr = root.optJSONArray("environments");
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) envs.add(Env.fromJson(arr.getJSONObject(i)));
@@ -92,6 +95,7 @@ public class EnvStore {
             JSONArray garr = new JSONArray();
             for (GroupChat g : groups) garr.put(g.toJson(true));
             root.put("groups", garr);
+            root.put("proxyPool", pool.toJson());
             JSONArray arr = new JSONArray();
             for (Env e : envs) arr.put(e.toJson(false));
             root.put("environments", arr);

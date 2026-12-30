@@ -273,10 +273,23 @@ public final class CloudSync {
      * touched (updatedAt moves).
      */
     public static String localFingerprint(List<Env> envs, List<GroupChat> groups) {
+        return localFingerprint(envs, groups, null);
+    }
+
+    public static String localFingerprint(List<Env> envs, List<GroupChat> groups,
+                                          ProxyPool.Pool pool) {
         List<String> parts = new ArrayList<>();
         for (Env e : envs) parts.add("e:" + e.uuid + ":" + e.updatedAt);
         if (groups != null) {
             for (GroupChat g : groups) parts.add("g:" + g.uuid + ":" + g.updatedAt);
+        }
+        if (pool != null) {
+            for (ProxyPool.Node n : pool.nodes) {
+                parts.add("n:" + n.id + ":" + n.updatedAt);
+            }
+            for (ProxyPool.Subscription sub : pool.subscriptions) {
+                parts.add("s:" + sub.id + ":" + sub.updatedAt);
+            }
         }
         java.util.Collections.sort(parts);
         try {

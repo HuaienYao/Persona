@@ -9,7 +9,7 @@
 
 安卓指纹浏览器 + Windows/macOS 电脑配套 · 不限环境 · 强隔离 · 占用极小 · 无账号无遥测
 
-[![Version](https://img.shields.io/badge/version-v0.5.2-6d4bd8)](#版本历程)
+[![Version](https://img.shields.io/badge/version-v0.5.3-6d4bd8)](#版本历程)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84)](#安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](#许可证)
 
@@ -28,6 +28,7 @@
 - **不限环境数量**：每环境独立 WebView 多 Profile，Cookie / LocalStorage / IndexedDB / Service Worker 完全隔离；删除环境即删除其全部数据。
 - **指纹伪装**：固定种子生成内部一致的设备身份（机型、UA、语言、时区、屏幕、DPR、CPU、内存、WebGL、Canvas/Audio 噪声、WebRTC 中和）；时区覆盖 Intl/Date 格式化与夏令时；Chrome 版本自动对齐真机 WebView。
 - **环境自定义**：13 个地区预设（时区+语言成套对齐）、12 款机型模板、时区/语言/UA/屏幕等高级项手改，不一致时给出提醒。
+- **测速查 IP + 代理池（v0.5.3）**：新建/编辑账号粘贴链接后经代理实际出口探测，叠号式质量卡（链路/延迟/出口 IP/纯净度评分环/住宅·机房·原生判定），数据源 IPPure 官方接口 + ip-api/ipwho.is/ipapi.co 四源交叉、失败降级不编造，绝不直连回退；代理池支持单节点/批量/订阅（base64+明文）管理与账号选节点（链接快照），随加密同步。
 - **代理与节点**：直连 / HTTP / HTTPS / SOCKS5（可带认证）；full 版内嵌 sing-box 内核，支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / AnyTLS 分享链接与高级 JSON。本地 SOCKS 入站，不走 VPN/TUN，不与系统代理客户端冲突；代理失败绝不回退直连。
 - **叠号式多账号**：账号卡片首页（平台色标、额度进度条、在线/待审批徽标）、保活池默认 3 个账号同时在线（不同出口的后台账号自动暂停，防串代理）、本地群聊广播填充（填入输入框，用户确认后逐个发送）、审批卡检测提醒（只提醒不自动点）。
 - **额度自动获取**：Muse 账号登录后、刷新、切回时后台静默读取使用情况，接口直读优先，更新额度看板进度条（绿/黄/红分级、重置日期、额外额度）。
@@ -48,7 +49,7 @@
 
 安装包在 [`releases/`](releases/) 目录。两版同包名（`com.hirosi.fpbrowser`）同签名，可覆盖安装切换、数据保留。要求 Android 8.0+；full 版仅 arm64-v8a。APK 为自签名侧载，不在应用商店上架：下载后点开安装，按系统提示允许「安装未知应用」即可。
 
-> 历史版本说明：开发过程中各版本 APK 以同名文件覆盖交付，未单独留存；本仓库 `releases/` 为当前 v0.5.2，版本演进见 [CHANGELOG.md](CHANGELOG.md)。
+> 历史版本说明：开发过程中各版本 APK 以同名文件覆盖交付，未单独留存；本仓库 `releases/` 为当前 v0.5.3，版本演进见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 电脑版（Windows / macOS）
 
@@ -95,7 +96,7 @@ cd desktop && python3 -m unittest discover tests
 
 ## 版本历程
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.2**（2026-12-30）。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.3**（2026-12-30）。
 
 ## 许可证
 

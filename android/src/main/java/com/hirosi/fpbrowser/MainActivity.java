@@ -2890,6 +2890,20 @@ public class MainActivity extends Activity {
         layout.addView(label(t("proxy_node_optional")));
         layout.addView(linkRow);
         layout.addView(tipText(t("proxy_formats")));
+        layout.addView(btn(en() ? "📡 Pick from proxy pool" : "📡 从代理池选择",
+                v -> showPoolPicker(node -> {
+                    linkInput.setText(node.link);
+                    linkInput.setSelection(linkInput.getText().length());
+                })));
+        layout.addView(proxyTestView(() -> {
+            String link = linkInput.getText().toString().trim();
+            if (link.isEmpty()) return null;
+            Env probe = new Env();
+            applyLinkToEnv(probe, link);
+            return probe;
+        }, idx -> regionSpinner.setSelection(idx + 1),
+                () -> new String[]{tzInput.getText().toString(),
+                        langInput.getText().toString()}));
         layout.addView(label(t("cookie_import_optional")));
         layout.addView(cookieInput);
         layout.addView(cookieDomainInput);
@@ -3408,6 +3422,50 @@ public class MainActivity extends Activity {
                 label(en() ? "Proxy username" : "代理账号"), userInput,
                 label(en() ? "Proxy password" : "代理密码"), passInput,
                 label(en() ? "Node link / JSON" : "节点链接 / JSON"), linkInput);
+        layout.addView(btn(en() ? "📡 Pick from proxy pool" : "📡 从代理池选择",
+                v -> showPoolPicker(node -> {
+                    Env probe = new Env();
+                    applyLinkToEnv(probe, node.link);
+                    for (int i = 0; i < typeValues.length; i++) {
+                        if (typeValues[i].equals(probe.proxyType)) {
+                            typeSpinner.setSelection(i);
+                        }
+                    }
+                    hostInput.setText(probe.proxyHost);
+                    portInput.setText(probe.proxyPort > 0
+                            ? String.valueOf(probe.proxyPort) : "");
+                    userInput.setText(probe.proxyUser);
+                    passInput.setText(probe.proxyPass);
+                    linkInput.setText(node.link);
+                })));
+        layout.addView(proxyTestView(() -> {
+            Env probe = new Env();
+            String link = linkInput.getText().toString().trim();
+            String type = typeValues[typeSpinner.getSelectedItemPosition()];
+            if ("node".equals(type) || "singbox-json".equals(type)) {
+                if (link.isEmpty()) return null;
+                probe.proxyType = type;
+                probe.proxyLink = link;
+            } else if ("none".equals(type)) {
+                if (link.isEmpty()) return null;
+                applyLinkToEnv(probe, link);
+            } else {
+                probe.proxyType = type;
+                probe.proxyHost = hostInput.getText().toString().trim();
+                try {
+                    probe.proxyPort = Integer.parseInt(
+                            portInput.getText().toString().trim());
+                } catch (NumberFormatException ex) {
+                    probe.proxyPort = 0;
+                }
+                probe.proxyUser = userInput.getText().toString().trim();
+                probe.proxyPass = passInput.getText().toString();
+                probe.proxyLink = link;
+            }
+            return probe;
+        }, idx -> regionSpinner.setSelection(idx + 1),
+                () -> new String[]{tzInput.getText().toString(),
+                        langInput.getText().toString()}));
         layout.setPadding(dp(2), dp(2), dp(2), dp(8));
         showFormSheet(tf("edit_env_title", e.name), e.summary(),
                 layout, true, t("save"), cAccent(), () -> {
@@ -3577,6 +3635,400 @@ public class MainActivity extends Activity {
         throw new IllegalArgumentException("重置时间格式应为 yyyy-MM-dd HH:mm");
     }
 
+    // ------------------------------------------------------------ 测速查 IP
+    /**
+     * "测速查 IP" block for the new/edit sheets: button + result card.
+     * probeEnv builds a throwaway Env from the current form fields (null =
+     * nothing to test); applyRegion applies a REGION_PRESETS index to the
+     * form; currentTzLang returns {timezone, language} currently chosen.
+     * The probe runs through a TEMPORARY local forwarder (own LocalProxy /
+     * own SingBoxManager) so the foreground account's egress is untouched,
+     * and never falls back to a direct connection.
+     */
+    private LinearLayout proxyTestView(
+            java.util.function.Supplier<Env> probeEnv,
+            java.util.function.IntConsumer applyRegion,
+            java.util.function.Supplier<String[]> currentTzLang) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        boxLp.setMargins(0, dp(8), 0, dp(4));
+        box.setLayoutParams(boxLp);
+        Button testBtn = btn(en() ? "⚡ Test speed & IP" : "⚡ 测速查 IP", null);
+        testBtn.setTextColor(Color.WHITE);
+        testBtn.setBackground(rippleBg(cAccent(), 0, 999));
+        LinearLayout resultBox = new LinearLayout(this);
+        resultBox.setOrientation(LinearLayout.VERTICAL);
+        resultBox.setVisibility(View.GONE);
+        box.addView(testBtn);
+        box.addView(tipText(en()
+                ? "Probes through this proxy only (never direct): exit IP, "
+                  + "IPPure coefficient, purity and Muse latency. The exit "
+                  + "IP is visible to IPPure/ip-api/ipwho.is/ipapi.co."
+                : "只经此代理探测（绝不直连）：出口 IP、IPPure 纯净度系数、"
+                  + "IP 质量与 Muse 延迟。出口 IP 会被 IPPure/ip-api/"
+                  + "ipwho.is/ipapi.co 看到。"));
+        box.addView(resultBox);
+        final boolean[] running = {false};
+        testBtn.setOnClickListener(v -> {
+            if (running[0]) return;
+            Env probe = probeEnv.get();
+            if (probe == null || "none".equals(probe.proxyType)) {
+                toast(en() ? "Paste a proxy/node link first"
+                        : "请先粘贴代理/节点链接");
+                return;
+            }
+            running[0] = true;
+            testBtn.setEnabled(false);
+            testBtn.setText(en() ? "Testing…" : "测速中…");
+            resultBox.setVisibility(View.VISIBLE);
+            resultBox.removeAllViews();
+            LinearLayout loading = new LinearLayout(this);
+            loading.setOrientation(LinearLayout.HORIZONTAL);
+            loading.setGravity(Gravity.CENTER_VERTICAL);
+            loading.setPadding(dp(14), dp(12), dp(14), dp(12));
+            loading.setBackground(rounded(cCard(), cBorder(), 18));
+            ProgressBar spinner = new ProgressBar(this);
+            spinner.setIndeterminateTintList(
+                    ColorStateList.valueOf(cAccent()));
+            loading.addView(spinner, new LinearLayout.LayoutParams(
+                    dp(22), dp(22)));
+            TextView lt = text(en()
+                    ? "  Probing exit via proxy (IPPure + 3 sources)…"
+                    : "  经代理探测出口中（IPPure + 三源交叉）…",
+                    12, cMuted(), false);
+            loading.addView(lt);
+            resultBox.addView(loading);
+            new Thread(() -> {
+                IpQuality.Probe result = null;
+                String error = null;
+                LocalProxy tmpProxy = null;
+                SingBoxManager tmpBox = null;
+                try {
+                    IpQuality.Endpoint ep;
+                    switch (probe.proxyType) {
+                        case "http":
+                        case "https":
+                        case "socks5": {
+                            if (probe.proxyHost.isEmpty() || probe.proxyPort <= 0) {
+                                throw new IllegalStateException(
+                                        "代理地址/端口未填写");
+                            }
+                            tmpProxy = new LocalProxy(probe.proxyType,
+                                    probe.proxyHost, probe.proxyPort,
+                                    probe.proxyUser, probe.proxyPass);
+                            ep = new IpQuality.Endpoint(false, tmpProxy.start());
+                            break;
+                        }
+                        case "node":
+                        case "singbox-json": {
+                            if (!SingBoxManager.isAvailable()) {
+                                throw new IllegalStateException(
+                                        "当前是 lite 版，不含 sing-box 内核，"
+                                        + "节点测速请安装 full 版；"
+                                        + "HTTP/HTTPS/SOCKS5 代理可直接测。");
+                            }
+                            JSONObject outbound = NodeParser.outboundForEnv(probe);
+                            String config = NodeParser.buildConfig(
+                                    outbound, pickFreePort());
+                            SingBoxManager.checkConfig(config);
+                            tmpBox = new SingBoxManager();
+                            int actual = tmpBox.start(this, config);
+                            ep = new IpQuality.Endpoint(true, actual);
+                            break;
+                        }
+                        default:
+                            throw new IllegalStateException(
+                                    "未知代理类型：" + probe.proxyType);
+                    }
+                    result = IpQuality.probe(ep, 10000);
+                } catch (Exception e) {
+                    error = e.getMessage() == null
+                            ? e.getClass().getSimpleName() : e.getMessage();
+                } finally {
+                    if (tmpProxy != null) tmpProxy.stop();
+                    if (tmpBox != null) tmpBox.stop();
+                }
+                final IpQuality.Probe fr = result;
+                final String fe = error;
+                runOnUiThread(() -> {
+                    running[0] = false;
+                    testBtn.setEnabled(true);
+                    testBtn.setText(en() ? "⚡ Test again" : "⚡ 重新测速查 IP");
+                    resultBox.removeAllViews();
+                    if (fe != null) {
+                        LinearLayout err = new LinearLayout(this);
+                        err.setOrientation(LinearLayout.VERTICAL);
+                        err.setPadding(dp(14), dp(12), dp(14), dp(12));
+                        err.setBackground(rounded(cCard(), 0xFFE5484D, 18));
+                        err.addView(text(en() ? "✗ Probe failed (no direct fallback)"
+                                : "✗ 测速失败（未直连泄露本机 IP）",
+                                13, 0xFFE5484D, true));
+                        err.addView(text(fe, 12, cMuted(), false));
+                        resultBox.addView(err);
+                    } else {
+                        resultBox.addView(proxyResultCard(
+                                fr, applyRegion, currentTzLang));
+                    }
+                });
+            }, "proxy-probe").start();
+        });
+        return box;
+    }
+
+    private int scoreColor(int score) {
+        if (score < 0) return cMuted();
+        if (score >= 75) return 0xFF2E9E5B;
+        if (score >= 55) return 0xFFF5A623;
+        return 0xFFE5484D;
+    }
+
+    private LinearLayout chainNode(String icon, String title, String sub,
+                                   int iconColor) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView badge = text(icon, 16, iconColor, true);
+        badge.setGravity(Gravity.CENTER);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(cTile());
+        ring.setStroke(dp(2), iconColor);
+        badge.setBackground(ring);
+        col.addView(badge, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        TextView t = text(title, 12, cText(), true);
+        t.setGravity(Gravity.CENTER);
+        col.addView(t);
+        TextView s = text(sub, 10, cMuted(), false);
+        s.setGravity(Gravity.CENTER);
+        col.addView(s);
+        col.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return col;
+    }
+
+    private TextView chainArrow(String label) {
+        TextView v = text(label + "\n─ ─ ─▶", 9, cAccent(), false);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(0, dp(8), 0, 0);
+        return v;
+    }
+
+    private void addChipRow(LinearLayout parent, List<TextView> chips) {
+        LinearLayout row = null;
+        int used = 0;
+        for (TextView c : chips) {
+            int w = c.getText().length();
+            if (row == null || used + w > 22) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(5), 0, 0);
+                row.setLayoutParams(lp);
+                parent.addView(row);
+                used = 0;
+            }
+            row.addView(c);
+            used += w + 2;
+        }
+    }
+
+    /** 叠号-style result card: chain + status + quality ring/chips. */
+    private LinearLayout proxyResultCard(IpQuality.Probe p,
+            java.util.function.IntConsumer applyRegion,
+            java.util.function.Supplier<String[]> currentTzLang) {
+        IpQuality.Result r = p.result;
+        boolean en = en();
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(rounded(cCard(), cBorder(), 18));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(0, dp(6), 0, 0);
+        card.setLayoutParams(cardLp);
+
+        String place = (r.country.isEmpty() ? "?" : r.country)
+                + (r.city.isEmpty() ? "" : " · " + r.city);
+        String flag = IpQuality.flagEmoji(r.countryCode);
+        LinearLayout chain = new LinearLayout(this);
+        chain.setOrientation(LinearLayout.HORIZONTAL);
+        chain.setGravity(Gravity.TOP);
+        chain.addView(chainNode("⌘", en ? "This device" : "本机",
+                en ? "current device" : "当前设备", cAccent()));
+        chain.addView(chainArrow(en ? "proxy" : "代理落地"));
+        chain.addView(chainNode(flag.isEmpty() ? "◎" : flag,
+                en ? "Exit node" : "落地节点", place, 0xFF2E9E5B));
+        chain.addView(chainArrow(en ? "probe" : "探测"));
+        chain.addView(chainNode("●", "Muse",
+                p.museMillis >= 0 ? p.museMillis + "ms"
+                        : (en ? "unreachable" : "未连通"),
+                p.museMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D));
+        card.addView(chain);
+
+        TextView status = text(p.museMillis >= 0
+                ? (en ? "✓ Connected to Muse via exit node · "
+                        + p.museMillis + "ms"
+                      : "✓ 已通过落地节点连通 Muse · 延迟 "
+                        + p.museMillis + "ms")
+                : (en ? "✗ Muse unreachable via this proxy: " + p.museError
+                      : "✗ 经此代理未连通 Muse：" + p.museError),
+                13, p.museMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D, true);
+        status.setPadding(0, dp(10), 0, 0);
+        card.addView(status);
+        card.addView(text((en ? "Final exit: " : "最终出口：")
+                + (flag.isEmpty() ? "" : flag + " ") + place + " · " + r.ip
+                + (r.ipMismatch
+                    ? (en ? " (sources saw different exits!)"
+                          : "（多源出口不一致，节点可能轮换/分流）") : ""),
+                12, cText(), false));
+
+        // ---- quality inner card: score ring + chips ----
+        LinearLayout quality = new LinearLayout(this);
+        quality.setOrientation(LinearLayout.HORIZONTAL);
+        quality.setGravity(Gravity.CENTER_VERTICAL);
+        quality.setPadding(dp(12), dp(10), dp(12), dp(10));
+        quality.setBackground(rounded(cTile(), cBorder(), 16));
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        qLp.setMargins(0, dp(10), 0, 0);
+        quality.setLayoutParams(qLp);
+
+        FrameLayout ringBox = new FrameLayout(this);
+        View ring = new View(this);
+        GradientDrawable ringBg = new GradientDrawable();
+        ringBg.setShape(GradientDrawable.OVAL);
+        ringBg.setColor(cCard());
+        ringBg.setStroke(dp(6), scoreColor(r.score));
+        ring.setBackground(ringBg);
+        ringBox.addView(ring, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView scoreText = text(r.score < 0 ? "?" : String.valueOf(r.score)
+                + "\n/100", r.score < 0 ? 20 : 17, cText(), true);
+        scoreText.setGravity(Gravity.CENTER);
+        ringBox.addView(scoreText, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        quality.addView(ringBox, new LinearLayout.LayoutParams(dp(76), dp(76)));
+
+        LinearLayout qCol = new LinearLayout(this);
+        qCol.setOrientation(LinearLayout.VERTICAL);
+        qCol.setPadding(dp(12), 0, 0, 0);
+        qCol.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        List<TextView> chips1 = new ArrayList<>();
+        chips1.add(chip(IpQuality.scoreBand(r.score),
+                scoreColor(r.score), true));
+        chips1.add(chip(IpQuality.typeLabel(r.type), cAccent(), false));
+        chips1.add(chip(Boolean.FALSE.equals(r.broadcast)
+                        ? (en ? "Native IP" : "原生 IP")
+                        : Boolean.TRUE.equals(r.broadcast)
+                            ? (en ? "Broadcast IP" : "广播 IP")
+                            : (en ? "Native ?" : "原生未知"),
+                cAccent(), false));
+        chips1.add(chip(r.ippureFraudScore != null
+                        ? "IPPure " + (en ? "risk " : "系数 ")
+                            + r.ippureFraudScore
+                        : (en ? "IPPure n/a" : "IPPure 暂不可用"),
+                r.ippureFraudScore != null
+                        && r.ippureFraudScore <= 25 ? 0xFF2E9E5B
+                        : r.ippureFraudScore != null
+                            && r.ippureFraudScore >= 60 ? 0xFFE5484D
+                            : 0xFFF5A623, false));
+        addChipRow(qCol, chips1);
+        qCol.addView(text(r.ip + (r.asn.isEmpty() ? "" : "  " + r.asn)
+                + (r.isp.isEmpty() ? "" : " · " + r.isp), 11, cMuted(), false));
+        qCol.addView(text((en ? "Sources " : "数据源 ")
+                + r.sourcesOk + "/" + r.sourcesTried
+                + (en ? " cross-checked" : " 源交叉验证")
+                + (r.timezone.isEmpty() ? "" : " · " + r.timezone),
+                10, cMuted(), false));
+        List<TextView> chips2 = new ArrayList<>();
+        boolean proxyBad = Boolean.TRUE.equals(r.proxy)
+                || Boolean.TRUE.equals(r.vpn);
+        chips2.add(chip(r.proxy == null && r.vpn == null
+                        ? (en ? "Proxy/VPN ?" : "代理/VPN 未知")
+                        : proxyBad ? (en ? "✗ Known proxy/VPN" : "✗ 已知代理/VPN")
+                                   : (en ? "✓ Proxy/VPN clean" : "✓ 代理/VPN 干净"),
+                proxyBad ? 0xFFE5484D : 0xFF2E9E5B, false));
+        chips2.add(chip(r.tor == null ? (en ? "Tor ?" : "Tor 未知")
+                        : Boolean.TRUE.equals(r.tor) ? "✗ Tor"
+                        : (en ? "✓ Not Tor" : "✓ 非 Tor 节点"),
+                Boolean.TRUE.equals(r.tor) ? 0xFFE5484D : 0xFF2E9E5B, false));
+        chips2.add(chip(r.hosting == null ? (en ? "Hosting ?" : "机房未知")
+                        : Boolean.TRUE.equals(r.hosting)
+                            ? (en ? "✗ Datacenter" : "✗ 机房托管")
+                            : (en ? "✓ Not datacenter" : "✓ 非机房托管"),
+                Boolean.TRUE.equals(r.hosting) ? 0xFFE5484D : 0xFF2E9E5B,
+                false));
+        if (r.risk >= 0) {
+            chips2.add(chip((en ? "Risk (derived) " : "风险评估 ")
+                    + r.risk + "/100",
+                    r.risk <= 25 ? 0xFF2E9E5B
+                            : r.risk >= 60 ? 0xFFE5484D : 0xFFF5A623, false));
+        }
+        addChipRow(qCol, chips2);
+        quality.addView(qCol);
+        card.addView(quality);
+
+        if (!r.deductions.isEmpty()) {
+            card.addView(tipText((en ? "Score basis: " : "评分依据：")
+                    + String.join(en ? "; " : "；", r.deductions)));
+        }
+        for (String err : p.sourceErrors) {
+            card.addView(tipText("· " + err));
+        }
+
+        // ---- timezone/language vs exit region ----
+        int preset = IpQuality.regionPresetFor(r.countryCode, r.timezone);
+        String[] cur = currentTzLang.get();
+        String curTz = cur != null && cur.length > 0 ? cur[0].trim() : "";
+        String curLang = cur != null && cur.length > 1 ? cur[1].trim() : "";
+        if (preset >= 0) {
+            String[] rp = Env.REGION_PRESETS[preset];
+            boolean match = rp[4].equals(curTz) && rp[2].equals(curLang);
+            if (match) {
+                TextView ok = text(en()
+                        ? "✓ Timezone/language match the exit region"
+                        : "✓ 时区语言与出口地区一致", 12, 0xFF2E9E5B, true);
+                ok.setPadding(0, dp(8), 0, 0);
+                card.addView(ok);
+            } else {
+                TextView warn = text((en
+                        ? "⚠ Exit is " + place + " but timezone/language are "
+                            + (curTz.isEmpty() ? "(unset)" : curTz) + " / "
+                            + (curLang.isEmpty() ? "(unset)" : curLang)
+                        : "⚠ 出口在" + place + "，但时区语言是 "
+                            + (curTz.isEmpty() ? "（未选/随机）" : curTz) + " / "
+                            + (curLang.isEmpty() ? "（未选/随机）" : curLang)),
+                        12, 0xFFF5A623, true);
+                warn.setPadding(0, dp(8), 0, 0);
+                card.addView(warn);
+                Button apply = btn(en
+                        ? "Apply region preset: " + rp[1]
+                        : "一键套用地区预设：" + rp[1], v -> {
+                    applyRegion.accept(preset);
+                    toast(en ? "Region preset applied; save/create to keep"
+                            : "已套用地区预设，创建/保存后生效");
+                });
+                LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                aLp.setMargins(0, dp(6), 0, 0);
+                apply.setLayoutParams(aLp);
+                card.addView(apply);
+            }
+        }
+        return card;
+    }
+
     private void testParse(Env probe, String desc) {
         new Thread(() -> {
             String result;
@@ -3603,6 +4055,456 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> infoSheet(
                     en() ? "Parse result" : "解析结果", r));
         }).start();
+    }
+
+    // ------------------------------------------------------------ 代理池
+    /** Fetch a subscription payload (direct; the sub server sees this
+     *  device's IP, as with any subscription client). Cap 2MB, 15s. */
+    private String fetchSubscription(String url) throws Exception {
+        String current = url.trim();
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection c = (HttpURLConnection)
+                    new URL(current).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(15000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("User-Agent", "Persona/0.5.3");
+            int code = c.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null) throw new java.io.IOException(
+                        "订阅重定向无 Location（HTTP " + code + "）");
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            if (code != 200) {
+                c.disconnect();
+                throw new java.io.IOException("订阅拉取失败 HTTP " + code
+                        + "（链接可能已失效或被限流）");
+            }
+            try (InputStream in = c.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    if (out.size() > 2 * 1024 * 1024) {
+                        throw new java.io.IOException("订阅内容超过 2MB，已中止");
+                    }
+                }
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            } finally {
+                c.disconnect();
+            }
+        }
+        throw new java.io.IOException("订阅重定向次数过多");
+    }
+
+    private void refreshSubscription(ProxyPool.Subscription sub,
+                                     Runnable done) {
+        toast(en() ? "Fetching subscription…" : "正在拉取订阅…");
+        new Thread(() -> {
+            String error = null;
+            int[] stats = null;
+            try {
+                String body = fetchSubscription(sub.url);
+                List<ProxyPool.Node> fresh =
+                        ProxyPool.parseNodes(body, sub.id);
+                stats = store.pool.replaceSubscriptionNodes(sub.id, fresh);
+                sub.updatedAt = System.currentTimeMillis();
+                store.save();
+            } catch (Exception e) {
+                error = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            final String fe = error;
+            final int[] fs = stats;
+            runOnUiThread(() -> {
+                if (fe != null) {
+                    toast((en() ? "Subscription failed: " : "订阅拉取失败：")
+                            + fe);
+                } else {
+                    toast(en()
+                            ? "Subscription updated: " + fs[0] + " nodes"
+                            : "订阅已更新：" + fs[0] + " 个节点（旧 "
+                                    + fs[1] + " 个已替换，账号保存的链接快照不受影响）");
+                }
+                if (done != null) done.run();
+            });
+        }, "sub-fetch").start();
+    }
+
+    private void showProxyPool() {
+        boolean en = en();
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(2), dp(4), dp(2), dp(2));
+        EditText search = textField(en ? "Search nodes" : "搜索节点名/备注/地区", "");
+        Spinner sourceSpinner = new Spinner(this);
+        List<String> sourceLabels = new ArrayList<>();
+        List<String> sourceValues = new ArrayList<>();
+        sourceLabels.add(en ? "All sources" : "全部来源");
+        sourceValues.add(null);
+        sourceLabels.add(en ? "Manual" : "手动添加");
+        sourceValues.add("");
+        for (ProxyPool.Subscription s : store.pool.subscriptions) {
+            sourceLabels.add((en ? "Sub: " : "订阅：") + s.name);
+            sourceValues.add(s.id);
+        }
+        sourceSpinner.setAdapter(themedAdapter(
+                sourceLabels.toArray(new String[0])));
+        Spinner protoSpinner = new Spinner(this);
+        List<String> protos = new ArrayList<>();
+        protos.add(en ? "All protocols" : "全部协议");
+        for (ProxyPool.Node n : store.pool.nodes) {
+            if (!protos.contains(n.protocol())) protos.add(n.protocol());
+        }
+        protoSpinner.setAdapter(themedAdapter(protos.toArray(new String[0])));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        final SheetForm[] formRef = new SheetForm[1];
+        Runnable reopen = () -> {
+            if (formRef[0] != null && formRef[0].dialog != null) {
+                formRef[0].dialog.dismiss();
+            }
+            showProxyPool();
+        };
+        Button addBtn = btn(en ? "＋ Node" : "＋ 添加节点", v -> {
+            if (formRef[0] != null) formRef[0].dialog.dismiss();
+            showAddPoolNodes(false);
+        });
+        Button batchBtn = btn(en ? "Batch paste" : "批量粘贴", v -> {
+            if (formRef[0] != null) formRef[0].dialog.dismiss();
+            showAddPoolNodes(true);
+        });
+        Button subBtn = btn(en ? "＋ Subscription" : "＋ 订阅", v -> {
+            if (formRef[0] != null) formRef[0].dialog.dismiss();
+            showAddSubscription();
+        });
+        actions.addView(addBtn);
+        actions.addView(batchBtn);
+        actions.addView(subBtn);
+
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        Runnable rebuild = () -> {
+            listBox.removeAllViews();
+            // subscriptions
+            for (ProxyPool.Subscription sub : store.pool.subscriptions) {
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                card.setBackground(rounded(cTile(), cBorder(), 16));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(6), 0, 0);
+                card.setLayoutParams(lp);
+                card.addView(text("📡 " + sub.name, 13, cText(), true));
+                card.addView(text((en ? "Nodes " : "节点 ")
+                        + store.pool.countForSource(sub.id)
+                        + (sub.updatedAt > 0
+                            ? (en ? " · updated " : " · 更新于 ")
+                                + new java.text.SimpleDateFormat(
+                                        "MM-dd HH:mm", java.util.Locale.ROOT)
+                                        .format(new java.util.Date(sub.updatedAt))
+                            : (en ? " · never fetched" : " · 未拉取")),
+                        11, cMuted(), false));
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.addView(btn(en ? "Refresh" : "刷新订阅",
+                        v -> refreshSubscription(sub, reopen)));
+                row.addView(btn(en ? "Delete" : "删除订阅", v ->
+                        confirmSheet(en ? "Delete subscription" : "删除订阅",
+                                en ? "Delete subscription “" + sub.name
+                                        + "” and its nodes? Accounts keep "
+                                        + "their saved link snapshots."
+                                   : "删除订阅「" + sub.name + "」及其节点？"
+                                        + "已选该节点的账号保存的是链接快照，不受影响。",
+                                t("delete"), true, () -> {
+                                    store.pool.nodes.removeIf(
+                                            n -> sub.id.equals(n.source));
+                                    store.pool.subscriptions.remove(sub);
+                                    store.save();
+                                    reopen.run();
+                                })));
+                card.addView(row);
+                listBox.addView(card);
+            }
+            String src = sourceValues.get(
+                    sourceSpinner.getSelectedItemPosition());
+            String proto = protoSpinner.getSelectedItemPosition() == 0
+                    ? null : protos.get(protoSpinner.getSelectedItemPosition());
+            List<ProxyPool.Node> nodes = store.pool.filter(
+                    search.getText().toString(), src, proto);
+            listBox.addView(tipText((en ? "Nodes " : "节点 ")
+                    + nodes.size() + " / " + store.pool.nodes.size()));
+            for (ProxyPool.Node node : nodes) {
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                card.setBackground(rounded(cCard(), cBorder(), 16));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(6), 0, 0);
+                card.setLayoutParams(lp);
+                card.addView(text(node.displayName(), 13, cText(), true));
+                ProxyPool.Subscription owner =
+                        store.pool.subscriptionById(node.source);
+                String meta = node.protocol().toUpperCase()
+                        + (node.regionGuess().isEmpty() ? ""
+                            : " · " + node.regionGuess())
+                        + " · " + (owner == null
+                            ? (en ? "manual" : "手动") : owner.name)
+                        + (node.note.isEmpty() ? "" : " · " + node.note);
+                card.addView(text(meta, 11, cMuted(), false));
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.addView(btn(en ? "⚡ Test" : "⚡ 测速查 IP", v -> {
+                    if (formRef[0] != null) formRef[0].dialog.dismiss();
+                    showPoolNodeTest(node);
+                }));
+                row.addView(btn(en ? "Edit" : "编辑", v -> {
+                    if (formRef[0] != null) formRef[0].dialog.dismiss();
+                    showEditPoolNode(node);
+                }));
+                row.addView(btn(en ? "Delete" : "删除", v -> {
+                    store.pool.nodes.remove(node);
+                    store.save();
+                    toast(en ? "Node deleted" : "节点已删除");
+                    reopen.run();
+                }));
+                card.addView(row);
+                listBox.addView(card);
+            }
+            if (store.pool.nodes.isEmpty()
+                    && store.pool.subscriptions.isEmpty()) {
+                listBox.addView(tipText(en
+                        ? "Pool is empty. Add a node, paste many lines, "
+                          + "or add a subscription link."
+                        : "代理池还是空的：添加单个节点、批量粘贴多行，"
+                          + "或添加订阅链接自动拉取。"));
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { rebuild.run(); }
+        });
+        AdapterView.OnItemSelectedListener filterListener =
+                new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v,
+                                                 int pos, long id) {
+                rebuild.run();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        };
+        sourceSpinner.setOnItemSelectedListener(filterListener);
+        protoSpinner.setOnItemSelectedListener(filterListener);
+
+        layout.addView(search);
+        LinearLayout filterRow = new LinearLayout(this);
+        filterRow.setOrientation(LinearLayout.HORIZONTAL);
+        filterRow.addView(styledSpinner(sourceSpinner),
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        filterRow.addView(styledSpinner(protoSpinner),
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        layout.addView(filterRow);
+        layout.addView(actions);
+        layout.addView(tipText(en
+                ? "Subscription URLs embed credentials — keep them private. "
+                  + "Pool syncs via encrypted export/cloud sync."
+                : "订阅链接含凭据，别外泄。代理池会随加密导出/云同步一起同步。"));
+        layout.addView(listBox);
+        rebuild.run();
+        formRef[0] = showFormSheet(en ? "Proxy pool" : "代理池",
+                en ? store.pool.nodes.size() + " nodes · "
+                        + store.pool.subscriptions.size() + " subscriptions"
+                   : store.pool.nodes.size() + " 个节点 · "
+                        + store.pool.subscriptions.size() + " 个订阅",
+                layout, true, t("ok"), cAccent(), () -> true,
+                null, null, null);
+    }
+
+    private void showAddPoolNodes(boolean batch) {
+        boolean en = en();
+        EditText input = multiField(batch
+                ? (en ? "Paste many node links, one per line"
+                      : "粘贴多行节点链接，每行一个")
+                : (en ? "Paste a node/proxy link"
+                      : "粘贴节点/代理链接（vless/vmess/trojan/ss/…）"),
+                "", batch ? 6 : 3, 10);
+        LinearLayout layout = vertical(input,
+                tipText(en ? "Duplicates are skipped automatically."
+                        : "与池中已有链接重复的会自动跳过。"));
+        showFormSheet(batch ? (en ? "Batch add nodes" : "批量添加节点")
+                        : (en ? "Add node" : "添加节点"),
+                null, layout, true, en ? "Add" : "添加", cAccent(), () -> {
+                    try {
+                        List<ProxyPool.Node> nodes = ProxyPool.parseNodes(
+                                input.getText().toString(), "");
+                        int[] r = store.pool.addNodes(nodes);
+                        store.save();
+                        toast(en ? "Added " + r[0] + ", skipped "
+                                        + r[1] + " duplicates"
+                                 : "已添加 " + r[0] + " 个，跳过重复 "
+                                        + r[1] + " 个");
+                        showProxyPool();
+                        return true;
+                    } catch (Exception e) {
+                        toast(e.getMessage());
+                        return false;
+                    }
+                }, null, null, t("cancel"));
+    }
+
+    private void showAddSubscription() {
+        boolean en = en();
+        EditText nameInput = textField(en ? "Subscription name" : "订阅名称", "");
+        EditText urlInput = multiField(en
+                ? "Subscription URL (https://…)"
+                : "订阅链接（https://…，含凭据勿外泄）", "", 2, 4);
+        LinearLayout layout = vertical(
+                label(en ? "Name" : "名称"), nameInput,
+                label(en ? "URL" : "订阅链接"), urlInput,
+                tipText(en ? "Supports base64 and plain subscriptions. "
+                        + "Fetching reveals this device's IP to the "
+                        + "subscription server."
+                        : "支持 base64 与明文订阅。拉取时订阅服务器会看到本机 IP。"));
+        showFormSheet(en ? "Add subscription" : "添加订阅", null, layout,
+                true, en ? "Add & fetch" : "添加并拉取", cAccent(), () -> {
+                    String url = urlInput.getText().toString().trim();
+                    if (!url.startsWith("http://")
+                            && !url.startsWith("https://")) {
+                        toast(en ? "Subscription URL must start with http(s)://"
+                                : "订阅链接需以 http(s):// 开头");
+                        return false;
+                    }
+                    ProxyPool.Subscription sub = new ProxyPool.Subscription();
+                    String name = nameInput.getText().toString().trim();
+                    sub.name = name.isEmpty()
+                            ? (en ? "Subscription " : "订阅 ")
+                                + (store.pool.subscriptions.size() + 1)
+                            : name;
+                    sub.url = url;
+                    store.pool.subscriptions.add(sub);
+                    store.save();
+                    refreshSubscription(sub, this::showProxyPool);
+                    return true;
+                }, null, null, t("cancel"));
+    }
+
+    private void showEditPoolNode(ProxyPool.Node node) {
+        boolean en = en();
+        EditText nameInput = textField(en ? "Name" : "节点名", node.name);
+        EditText noteInput = textField(en ? "Note" : "备注", node.note);
+        EditText linkInput = multiField(en ? "Link" : "节点链接",
+                node.link, 2, 5);
+        LinearLayout layout = vertical(
+                label(en ? "Name" : "节点名"), nameInput,
+                label(en ? "Note" : "备注"), noteInput,
+                label(en ? "Link" : "链接"), linkInput);
+        showFormSheet(en ? "Edit node" : "编辑节点", null, layout, true,
+                t("save"), cAccent(), () -> {
+                    String link = linkInput.getText().toString().trim();
+                    if (!ProxyPool.isSupportedLink(link)) {
+                        toast(en ? "Unsupported link format"
+                                : "链接格式不支持");
+                        return false;
+                    }
+                    node.name = nameInput.getText().toString().trim();
+                    node.note = noteInput.getText().toString().trim();
+                    node.link = link;
+                    node.updatedAt = System.currentTimeMillis();
+                    store.save();
+                    toast(t("saved"));
+                    showProxyPool();
+                    return true;
+                }, null, null, t("cancel"));
+    }
+
+    private void showPoolNodeTest(ProxyPool.Node node) {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.addView(text(node.displayName() + " · "
+                + node.protocol().toUpperCase()
+                + (node.regionGuess().isEmpty() ? ""
+                    : " · " + node.regionGuess()), 13, cText(), true));
+        layout.addView(proxyTestView(() -> {
+            Env probe = new Env();
+            applyLinkToEnv(probe, node.link);
+            return probe;
+        }, idx -> toast(en()
+                ? "Apply the region preset in the account editor"
+                : "地区预设请在账号新建/编辑里套用"),
+                () -> new String[]{"", ""}));
+        showFormSheet(en() ? "Node test" : "节点测速查 IP", null, layout,
+                true, t("ok"), cAccent(), () -> {
+                    showProxyPool();
+                    return true;
+                }, null, null, null);
+    }
+
+    /** Pick a pool node for an account form; callback gets the node. */
+    private void showPoolPicker(
+            java.util.function.Consumer<ProxyPool.Node> onPick) {
+        boolean en = en();
+        if (store.pool.nodes.isEmpty()) {
+            toast(en ? "Proxy pool is empty — add nodes in Menu → Proxy pool"
+                    : "代理池是空的，先到菜单 → 代理池添加节点/订阅");
+            return;
+        }
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        EditText search = textField(en ? "Search nodes" : "搜索节点", "");
+        LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        final SheetForm[] formRef = new SheetForm[1];
+        Runnable rebuild = () -> {
+            listBox.removeAllViews();
+            for (ProxyPool.Node node : store.pool.filter(
+                    search.getText().toString(), null, null)) {
+                ProxyPool.Subscription owner =
+                        store.pool.subscriptionById(node.source);
+                Button b = btn(node.displayName() + "\n"
+                        + node.protocol().toUpperCase()
+                        + (node.regionGuess().isEmpty() ? ""
+                            : " · " + node.regionGuess())
+                        + " · " + (owner == null
+                            ? (en ? "manual" : "手动") : owner.name), v -> {
+                    if (formRef[0] != null) formRef[0].dialog.dismiss();
+                    onPick.accept(node);
+                    toast(en ? "Node selected (link snapshot saved "
+                                    + "with the account)"
+                             : "已选节点（账号保存链接快照，订阅刷新不影响）");
+                });
+                b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(5), 0, 0);
+                b.setLayoutParams(lp);
+                listBox.addView(b);
+            }
+        };
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { rebuild.run(); }
+        });
+        layout.addView(search);
+        layout.addView(listBox);
+        rebuild.run();
+        formRef[0] = showFormSheet(en ? "Pick from proxy pool" : "从代理池选择",
+                en ? "The account keeps a link snapshot"
+                   : "账号保存所选节点的链接快照",
+                layout, true, null, cAccent(), null,
+                null, null, t("cancel"));
     }
 
     private void confirmClearEnvData(Env e) {
@@ -3729,6 +4631,13 @@ public class MainActivity extends Activity {
                         () -> addBookmark())
                 .add("bookmark", t("bookmarks"), t("menu_bookmarks_sub"),
                         () -> showBookmarks())
+                .add("layers", en() ? "Proxy pool" : "代理池",
+                        en() ? store.pool.nodes.size() + " nodes · "
+                                + store.pool.subscriptions.size()
+                                + " subscriptions"
+                             : store.pool.nodes.size() + " 个节点 · "
+                                + store.pool.subscriptions.size() + " 个订阅",
+                        () -> showProxyPool())
                 .add("gauge", t("menu_quota_diag"), t("menu_quota_diag_sub"),
                         () -> showQuotaDiag())
                 .add("copy", t("menu_copy_url"), webView == null ? "" : webView.getUrl(),
@@ -5743,6 +6652,7 @@ public class MainActivity extends Activity {
                             String plain = decryptCloudBlob(remote, cfg[2]);
                             List<Env> incoming = SyncFormat.parseExport(plain);
                             List<GroupChat> groups = SyncFormat.parseGroups(plain);
+                            pendingCloudPool = SyncFormat.parsePool(plain);
                             mergeCloudOnUiAndWait(incoming, groups, remote);
                         }
                     } else if (check.code != 404) {
@@ -5753,11 +6663,11 @@ public class MainActivity extends Activity {
                     }
                 }
                 String fingerprint = CloudSync.localFingerprint(
-                        store.envs, store.groups);
+                        store.envs, store.groups, store.pool);
                 List<Env> snapshot = new ArrayList<>(store.envs);
                 collectCookies(snapshot);
                 String plain = SyncFormat.buildExport(snapshot, true,
-                        SingBoxManager.FLAVOR, store.groups, true);
+                        SingBoxManager.FLAVOR, store.groups, true, store.pool);
                 String encrypted = SyncCrypto.encrypt(plain, cfg[2]);
                 long now = System.currentTimeMillis();
                 String body = CloudSync.buildPutBody(
@@ -5837,6 +6747,7 @@ public class MainActivity extends Activity {
                 }
                 List<Env> incoming = SyncFormat.parseExport(plain);
                 List<GroupChat> groups = SyncFormat.parseGroups(plain);
+                pendingCloudPool = SyncFormat.parsePool(plain);
                 if (manual) {
                     cloudSyncBusy.set(false);
                     released[0] = true;
@@ -5862,6 +6773,8 @@ public class MainActivity extends Activity {
             }
         }, "cloud-download").start();
     }
+
+    private ProxyPool.Pool pendingCloudPool;
 
     private void showCloudDownloadPreview(List<Env> incoming,
                                           List<GroupChat> groups,
@@ -5929,6 +6842,10 @@ public class MainActivity extends Activity {
         store.envs.clear();
         store.envs.addAll(outcome.result.merged);
         GroupChat.mergeInto(store.groups, groups);
+        if (pendingCloudPool != null) {
+            store.pool.mergeFrom(pendingCloudPool);
+            pendingCloudPool = null;
+        }
         Env cur = store.byUuid(currentUuid);
         if (cur == null && !store.envs.isEmpty()) cur = store.envs.get(0);
         store.currentUuid = cur == null ? null : cur.uuid;
@@ -5943,7 +6860,7 @@ public class MainActivity extends Activity {
         // Fully in sync only if nothing local-only/newer remains unpushed.
         if (outcome.localOnly == 0 && outcome.result.keptLocal == 0) {
             ed.putString("baselineFingerprint",
-                    CloudSync.localFingerprint(store.envs, store.groups));
+                    CloudSync.localFingerprint(store.envs, store.groups, store.pool));
         }
         ed.apply();
         setCloudStatus(tf("sync_downloaded", outcome.result.added,
@@ -5989,7 +6906,7 @@ public class MainActivity extends Activity {
     private void checkSyncDirtiness() {
         if (store == null || !cloudSyncAutoEnabled()
                 || storedCloudConfig() == null) return;
-        String fp = CloudSync.localFingerprint(store.envs, store.groups);
+        String fp = CloudSync.localFingerprint(store.envs, store.groups, store.pool);
         String baseline = cloudPrefs().getString("baselineFingerprint", "");
         if (fp.equals(baseline)) {
             lastSeenSyncFingerprint = fp;
@@ -6014,7 +6931,7 @@ public class MainActivity extends Activity {
         if (store == null || !cloudSyncAutoEnabled()) return;
         String[] cfg = storedCloudConfig();
         if (cfg == null) return;
-        String fp = CloudSync.localFingerprint(store.envs, store.groups);
+        String fp = CloudSync.localFingerprint(store.envs, store.groups, store.pool);
         String baseline = cloudPrefs().getString("baselineFingerprint", "");
         long lastUpload = cloudPrefs().getLong("lastUploadAt", 0);
         if (!fp.equals(baseline)
@@ -6074,7 +6991,8 @@ public class MainActivity extends Activity {
             try {
                 if (includeCookies) collectCookies(envs);
                 String plain = SyncFormat.buildExport(envs, includeCookies,
-                        SingBoxManager.FLAVOR, store.groups, pendingGroupMessages);
+                        SingBoxManager.FLAVOR, store.groups, pendingGroupMessages,
+                        store.pool);
                 String text = encrypt ? SyncCrypto.encrypt(plain, pass1) : plain;
                 String name = "fpbrowser-export-" + System.currentTimeMillis() + ".fbrowser";
                 runOnUiThread(() -> {
@@ -6199,6 +7117,7 @@ public class MainActivity extends Activity {
         }
         SyncFormat.Preview preview = SyncFormat.preview(store.envs, incoming);
         final List<GroupChat> incomingGroups = SyncFormat.parseGroups(plain);
+        final ProxyPool.Pool incomingPool = SyncFormat.parsePool(plain);
         RadioGroup group = new RadioGroup(this);
         String[] labels = en() ? new String[]{
                 "Keep local (skip conflicting environments)",
@@ -6242,7 +7161,7 @@ public class MainActivity extends Activity {
                             ? SyncFormat.ConflictPolicy.OVERWRITE
                             : checked == 2 ? SyncFormat.ConflictPolicy.COPY
                             : SyncFormat.ConflictPolicy.KEEP_LOCAL;
-                    applyImport(incoming, policy, incomingGroups);
+                    applyImport(incoming, policy, incomingGroups, incomingPool);
                     return true;
                 }, null, null, t("cancel"));
     }
@@ -6266,7 +7185,8 @@ public class MainActivity extends Activity {
     }
 
     private void applyImport(List<Env> incoming, SyncFormat.ConflictPolicy policy,
-                             List<GroupChat> incomingGroups) {
+                             List<GroupChat> incomingGroups,
+                             ProxyPool.Pool incomingPool) {
         SyncFormat.MergeResult result = SyncFormat.merge(store.envs, incoming, policy);
         store.envs.clear();
         store.envs.addAll(result.merged);
@@ -6277,6 +7197,8 @@ public class MainActivity extends Activity {
         store.save();
         writeCookiesBack(result.cookieTargets);
         int[] groupStats = GroupChat.mergeInto(store.groups, incomingGroups);
+        int[] poolStats = incomingPool == null ? new int[]{0, 0}
+                : store.pool.mergeFrom(incomingPool);
         store.save();
         toast(en() ? "Import done: " + result.added + " added, "
                         + result.overwritten + " overwritten, "

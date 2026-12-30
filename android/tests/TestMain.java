@@ -43,6 +43,7 @@ public class TestMain {
         testCloudSync();
         testAppearanceAndStrings();
         testGroupNoteCookie();
+        testIpQualityAndPool();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -1242,5 +1243,166 @@ public class TestMain {
         }
     }
 
+
+    static void testIpQualityAndPool() throws Exception {
+        System.out.println("== IpQuality + ProxyPool (v0.5.3) ==");
+        // IPPure parse: residential native, low fraud score
+        IpQuality.Info ip = IpQuality.parseIppure(
+                "{\"ip\":\"99.65.45.241\",\"asn\":7018,"
+                + "\"asOrganization\":\"AT&T Corp\",\"country\":\"United States\","
+                + "\"countryCode\":\"US\",\"region\":\"Kentucky\","
+                + "\"city\":\"Louisville\",\"timezone\":\"America/Kentucky/Louisville\","
+                + "\"fraudScore\":3,\"isResidential\":true,\"isBroadcast\":false}");
+        eq("ippure ip", ip.ip, "99.65.45.241");
+        eq("ippure fraud", ip.fraudScore, 3);
+        check("ippure residential", Boolean.TRUE.equals(ip.residential));
+        check("ippure native", Boolean.FALSE.equals(ip.broadcast));
+        eq("ippure asn", ip.asn, "AS7018");
+        // IPv6 fraud score is not trusted (IPPure does not score IPv6)
+        IpQuality.Info v6 = IpQuality.parseIppure(
+                "{\"ip\":\"2606:4700::1\",\"fraudScore\":0}");
+        check("ippure v6 no score", v6.fraudScore == null);
+        // ip-api / ipwho / ipapi.co parse
+        IpQuality.Info a = IpQuality.parseIpApi(
+                "{\"status\":\"success\",\"country\":\"United States\","
+                + "\"countryCode\":\"US\",\"regionName\":\"Kentucky\","
+                + "\"city\":\"Louisville\",\"timezone\":\"America/Kentucky/Louisville\","
+                + "\"isp\":\"AT&T\",\"org\":\"\",\"as\":\"AS7018 AT&T Services\","
+                + "\"proxy\":false,\"hosting\":false,\"mobile\":false,"
+                + "\"query\":\"99.65.45.241\"}");
+        check("ip-api clean flags", Boolean.FALSE.equals(a.proxy)
+                && Boolean.FALSE.equals(a.hosting));
+        IpQuality.Info w = IpQuality.parseIpwho(
+                "{\"ip\":\"99.65.45.241\",\"success\":true,\"country\":\"United States\","
+                + "\"country_code\":\"US\",\"city\":\"Louisville\","
+                + "\"connection\":{\"asn\":7018,\"isp\":\"AT&T\"},"
+                + "\"timezone\":{\"id\":\"America/Kentucky/Louisville\"},"
+                + "\"security\":{\"proxy\":false,\"vpn\":false,\"tor\":false,"
+                + "\"hosting\":false}}");
+        check("ipwho clean", Boolean.FALSE.equals(w.tor));
+        // merged clean residential -> high score, type residential
+        IpQuality.Result clean = IpQuality.merge(
+                Arrays.asList(ip, a, w), 4);
+        eq("clean type", clean.type, "residential");
+        check("clean score >=90", clean.score >= 90);
+        eq("clean band", IpQuality.scoreBand(clean.score), "极纯净");
+        eq("ippure coefficient kept", clean.ippureFraudScore, 3);
+        // datacenter + proxy + high IPPure coefficient -> low score
+        IpQuality.Info dc = IpQuality.parseIppure(
+                "{\"ip\":\"104.28.1.1\",\"countryCode\":\"US\","
+                + "\"fraudScore\":85,\"isResidential\":false,\"isBroadcast\":true}");
+        IpQuality.Info dca = IpQuality.parseIpApi(
+                "{\"status\":\"success\",\"countryCode\":\"US\","
+                + "\"proxy\":true,\"hosting\":true,\"mobile\":false,"
+                + "\"query\":\"104.28.1.1\"}");
+        IpQuality.Result dirty = IpQuality.merge(Arrays.asList(dc, dca), 4);
+        eq("dirty type", dirty.type, "hosting");
+        check("dirty score low", dirty.score <= 25);
+        check("dirty deductions listed", !dirty.deductions.isEmpty());
+        // no flag data -> unknown score, never invented
+        IpQuality.Info geoOnly = IpQuality.parseIpapiCo(
+                "{\"ip\":\"1.2.3.4\",\"country_name\":\"Japan\","
+                + "\"country_code\":\"JP\",\"city\":\"Tokyo\","
+                + "\"timezone\":\"Asia/Tokyo\",\"org\":\"Example ISP\","
+                + "\"asn\":\"AS1234\"}");
+        IpQuality.Result unknown = IpQuality.merge(
+                Collections.singletonList(geoOnly), 4);
+        eq("unknown score", unknown.score, -1);
+        eq("unknown type", unknown.type, "unknown");
+        check("ippure unavailable flagged", !unknown.ippureOk
+                && unknown.ippureFraudScore == null);
+        // region preset mapping + flag
+        eq("preset US east", IpQuality.regionPresetFor("US", "America/New_York"), 0);
+        eq("preset US west", IpQuality.regionPresetFor("US", "America/Los_Angeles"), 2);
+        eq("preset JP", IpQuality.regionPresetFor("JP", "Asia/Tokyo"), 3);
+        eq("preset none", IpQuality.regionPresetFor("FR", "Europe/Paris"), -1);
+        check("flag emoji", IpQuality.flagEmoji("US").length() == 4);
+        eq("flag bad", IpQuality.flagEmoji("USA"), "");
+        // request construction: absolute form only for plain http via http proxy
+        check("request absolute", IpQuality.buildRequest(
+                "ip-api.com", "/json/", true)
+                .startsWith("GET http://ip-api.com/json/ HTTP/1.1"));
+        check("request origin", IpQuality.buildRequest(
+                "my.ippure.com", "/v1/info", false)
+                .startsWith("GET /v1/info HTTP/1.1"));
+        // response parsing: content-length + chunked
+        String resp = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{\"a\":1}";
+        IpQuality.HttpResult hr = IpQuality.readResponse(
+                new ByteArrayInputStream(resp.getBytes(StandardCharsets.UTF_8)));
+        eq("resp status", hr.status, 200);
+        eq("resp body", hr.body, "{\"a\":1}");
+        String chunked = "HTTP/1.1 429 Too Many\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "5\r\nhello\r\n0\r\n\r\n";
+        IpQuality.HttpResult hc = IpQuality.readResponse(new ByteArrayInputStream(
+                chunked.getBytes(StandardCharsets.UTF_8)));
+        eq("chunked status", hc.status, 429);
+        eq("chunked body", hc.body, "hello");
+
+        // ---- proxy pool: plain + base64 subscription parsing ----
+        String plain = "vless://11111111-2222-3333-4444-555555555555@a.example.com:443?security=tls#%F0%9F%87%AF%F0%9F%87%B5%20%E4%B8%9C%E4%BA%AC%2001\n"
+                + "trojan://pass@b.example.com:443#US%20Los%20Angeles\n"
+                + "ss://YWVzLTI1Ni1nY206cGFzcw==@c.example.com:8388#HK-%E9%A6%99%E6%B8%AF\n"
+                + "not a link line\n"
+                + "vless://11111111-2222-3333-4444-555555555555@a.example.com:443?security=tls#dup\n";
+        List<ProxyPool.Node> nodes = ProxyPool.parseNodes(plain, "");
+        eq("plain parse count (dedup)", nodes.size(), 3);
+        eq("node name jp", nodes.get(0).name, "🇯🇵 东京 01");
+        eq("node region jp", nodes.get(0).regionGuess(), "日本");
+        eq("node protocol trojan", nodes.get(1).protocol(), "trojan");
+        String b64 = Base64.getEncoder().encodeToString(
+                plain.getBytes(StandardCharsets.UTF_8));
+        eq("base64 sub parse", ProxyPool.parseNodes(b64, "sub1").size(), 3);
+        eq("base64 source kept",
+                ProxyPool.parseNodes(b64, "sub1").get(0).source, "sub1");
+        boolean threw = false;
+        try { ProxyPool.parseNodes("garbage without links", ""); }
+        catch (Exception e) { threw = true; }
+        check("garbage sub throws", threw);
+        // pool add/dedupe/filter/replace/merge
+        ProxyPool.Pool pool = new ProxyPool.Pool();
+        int[] add = pool.addNodes(nodes);
+        eq("pool added", add[0], 3);
+        int[] add2 = pool.addNodes(ProxyPool.parseNodes(plain, ""));
+        eq("pool dedupe", add2[0], 0);
+        eq("pool filter protocol", pool.filter("", null, "trojan").size(), 1);
+        eq("pool filter search", pool.filter("东京", null, null).size(), 1);
+        ProxyPool.Subscription sub = new ProxyPool.Subscription();
+        sub.name = "测试订阅";
+        sub.url = "https://example.com/sub?token=secret";
+        pool.subscriptions.add(sub);
+        List<ProxyPool.Node> fresh = ProxyPool.parseNodes(
+                "vless://aaaaaaaa-2222-3333-4444-555555555555@d.example.com:443#%F0%9F%87%B8%F0%9F%87%AC%20%E6%96%B0%E5%8A%A0%E5%9D%A1\n",
+                sub.id);
+        int[] rep = pool.replaceSubscriptionNodes(sub.id, fresh);
+        eq("sub replace added", rep[0], 1);
+        eq("manual nodes kept", pool.countForSource(""), 3);
+        // sync round-trip via export format (additive proxyPool key)
+        String export = SyncFormat.buildExport(new ArrayList<>(), false,
+                "full", null, false, pool);
+        check("export has proxyPool", export.contains("\"proxyPool\""));
+        ProxyPool.Pool back = SyncFormat.parsePool(export);
+        eq("pool roundtrip nodes", back.nodes.size(), pool.nodes.size());
+        eq("pool roundtrip subs", back.subscriptions.size(), 1);
+        eq("old export no pool", SyncFormat.parsePool(
+                "{\"format\":\"fbrowser-export\",\"version\":1,"
+                + "\"environments\":[]}").nodes.size(), 0);
+        // merge: newer wins, duplicate link skipped
+        ProxyPool.Pool incoming = new ProxyPool.Pool();
+        ProxyPool.Node renamed = ProxyPool.Node.fromJson(
+                pool.nodes.get(0).toJson());
+        renamed.name = "改名后";
+        renamed.updatedAt = pool.nodes.get(0).updatedAt + 1000;
+        incoming.nodes.add(renamed);
+        int[] mg = pool.mergeFrom(incoming);
+        eq("pool merge updated", mg[1], 1);
+        eq("pool merge name", pool.nodes.get(0).name, "改名后");
+        // account snapshot: picking a node copies the link into the env
+        Env picked = new Env();
+        picked.proxyType = "node";
+        picked.proxyLink = pool.nodes.get(0).link;
+        pool.nodes.clear();
+        check("account snapshot survives pool clear",
+                picked.proxyLink.startsWith("vless://"));
+    }
 
 }

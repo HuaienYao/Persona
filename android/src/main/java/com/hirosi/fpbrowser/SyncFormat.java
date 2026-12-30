@@ -39,6 +39,19 @@ public final class SyncFormat {
     public static String buildExport(List<Env> envs, boolean includeCookies, String appFlavor,
                                      List<GroupChat> groups, boolean includeGroupMessages)
             throws JSONException {
+        return buildExport(envs, includeCookies, appFlavor, groups,
+                includeGroupMessages, null);
+    }
+
+    /**
+     * v0.5.3: optional "proxyPool" object (nodes + subscriptions).
+     * Additive like "groups": format stays v1, old builds ignore it.
+     * Subscription URLs embed credentials — exports should be encrypted.
+     */
+    public static String buildExport(List<Env> envs, boolean includeCookies, String appFlavor,
+                                     List<GroupChat> groups, boolean includeGroupMessages,
+                                     ProxyPool.Pool pool)
+            throws JSONException {
         JSONObject root = new JSONObject();
         root.put("format", FORMAT);
         root.put("version", VERSION);
@@ -51,6 +64,10 @@ public final class SyncFormat {
             JSONArray garr = new JSONArray();
             for (GroupChat g : groups) garr.put(g.toJson(includeGroupMessages));
             root.put("groups", garr);
+        }
+        if (pool != null && (!pool.nodes.isEmpty()
+                || !pool.subscriptions.isEmpty())) {
+            root.put("proxyPool", pool.toJson());
         }
         return root.toString(2);
     }
@@ -70,6 +87,16 @@ public final class SyncFormat {
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    /** Proxy pool from an export payload; empty for pre-v0.5.3 files. */
+    public static ProxyPool.Pool parsePool(String text) {
+        try {
+            JSONObject root = new JSONObject(text.trim());
+            return ProxyPool.Pool.fromJson(root.optJSONObject("proxyPool"));
+        } catch (Exception ignored) {
+            return new ProxyPool.Pool();
+        }
     }
 
     public static List<Env> parseExport(String text) throws JSONException {

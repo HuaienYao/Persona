@@ -20,6 +20,12 @@ top-level `groups` list are optional. Old files without them import with
 defaults; old app versions ignore the unknown fields. Quota numbers use
 -1 for "not set"; quotaResetAt/quotaUpdatedAt/lastActiveAt are epoch ms.
 
+v0.5.3 backward-compatible extension: top-level `proxyPool`
+{nodes:[{id,name,link,note,source,createdAt,updatedAt}],
+ subscriptions:[{id,name,url,updatedAt}]} is optional; old files without
+it import as an empty pool, merge is by id with newer updatedAt winning
+(see proxypool.merge_pool).
+
 Encrypted envelope (default):
   {format, version, encrypted:true, kdf:"PBKDF2WithHmacSHA256",
    iterations:210000, salt:b64, iv:b64, data:b64}   # AES-256-GCM
@@ -37,6 +43,7 @@ import time
 import uuid as uuid_mod
 
 from aesgcm import aes_gcm_decrypt, aes_gcm_encrypt
+import proxypool
 
 FORMAT = "fbrowser-export"
 VERSION = 1
@@ -430,7 +437,8 @@ def merge_groups(local_groups, incoming_groups):
 
 
 # ------------------------------------------------------------------ export
-def build_export(profiles, include_cookies=True, app="desktop", groups=None):
+def build_export(profiles, include_cookies=True, app="desktop", groups=None,
+                 proxy_pool=None):
     root = {
         "format": FORMAT,
         "version": VERSION,
@@ -440,6 +448,8 @@ def build_export(profiles, include_cookies=True, app="desktop", groups=None):
     }
     if groups is not None:
         root["groups"] = [group_to_sync(g) for g in groups]
+    if proxy_pool is not None:
+        root["proxyPool"] = proxypool.normalize_pool(proxy_pool)
     return json.dumps(root, ensure_ascii=False, indent=2)
 
 
@@ -468,6 +478,19 @@ def parse_groups(text):
         return []
     return [group_to_sync(group_from_sync(g)) for g in groups
             if isinstance(g, dict)]
+
+
+def parse_proxy_pool(text):
+    """Sync-format proxy pool from an export file; empty pool when absent
+    (old files without the proxyPool key import without error)."""
+    root = _parse_root(text)
+    return proxypool.normalize_pool(root.get("proxyPool"))
+
+
+def merge_proxy_pool(local_pool, incoming_pool):
+    """Merge incoming proxy pool into local by id, newer updatedAt wins.
+    Returns (merged_pool, stats) — see proxypool.merge_pool."""
+    return proxypool.merge_pool(local_pool, incoming_pool)
 
 
 # ------------------------------------------------------------------- merge

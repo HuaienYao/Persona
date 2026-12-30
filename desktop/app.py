@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-千面 Persona（电脑版 v0.5.2，Qianmian）
+千面 Persona（电脑版 v0.5.3，Qianmian）
 
 用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 为每个账号创建一个相互隔离的浏览器环境：
@@ -34,10 +34,12 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 import appearance  # noqa: E402
 import cloudsync  # noqa: E402
+import ipquality  # noqa: E402
 import nodeparse  # noqa: E402
+import proxypool  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.5.3"
 DEFAULT_CHROME_MAJOR = 156
 
 
@@ -1011,6 +1013,9 @@ class Store:
         # 群组单独存 groups.json，不动旧 profiles.json 结构
         self.groups_file = self.root / "groups.json"
         self.groups = self._load_groups()
+        # 代理池单独存 proxypool.json（节点/订阅含凭据，只放自己电脑）
+        self.proxy_pool_file = self.root / "proxypool.json"
+        self.proxy_pool = self._load_proxy_pool()
         # 数据变更回调（账号同步自动推送用）；suppress_change 时不触发，
         # 避免拉取合并落盘又立刻触发推送（由调用方决定是否推送收敛）。
         self.on_change = None
@@ -1056,6 +1061,29 @@ class Store:
                 except OSError:
                     pass
         return []
+
+    def _load_proxy_pool(self):
+        if self.proxy_pool_file.exists():
+            try:
+                data = json.loads(
+                    self.proxy_pool_file.read_text(encoding="utf-8"))
+                return proxypool.normalize_pool(data)
+            except (ValueError, OSError):
+                backup = self.proxy_pool_file.with_suffix(
+                    f".bak-{int(time.time())}.json")
+                try:
+                    shutil.copy(self.proxy_pool_file, backup)
+                except OSError:
+                    pass
+        return {"nodes": [], "subscriptions": []}
+
+    def save_proxy_pool(self):
+        self.proxy_pool = proxypool.normalize_pool(self.proxy_pool)
+        tmp = self.proxy_pool_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.proxy_pool, ensure_ascii=False,
+                                  indent=2), encoding="utf-8")
+        tmp.replace(self.proxy_pool_file)
+        self._notify_change()
 
     def save_groups(self):
         tmp = self.groups_file.with_suffix(".tmp")
@@ -2077,8 +2105,9 @@ def cli(argv):
                 profiles = [p]
             if not profiles:
                 raise ValueError("没有可导出的环境")
-            plain = syncformat.build_export(profiles, include_cookies=True,
-                                            groups=store.groups)
+            plain = syncformat.build_export(
+                profiles, include_cookies=True, groups=store.groups,
+                proxy_pool=store.proxy_pool)
             if args.plain:
                 print("警告：明文导出包含节点凭据，请妥善保管文件。", file=sys.stderr)
                 text = plain
@@ -2088,8 +2117,8 @@ def cli(argv):
                 text = syncformat.encrypt_text(plain, args.password)
             Path(args.out).write_text(text, encoding="utf-8")
             store.save()  # 保存可能新生成的 uuid
-            print(f"已导出 {len(profiles)} 个环境、{len(store.groups)} 个群组"
-                  f"到 {args.out}")
+            print(f"已导出 {len(profiles)} 个环境、{len(store.groups)} 个群组、"
+                  f"代理池 {len(store.proxy_pool['nodes'])} 个节点到 {args.out}")
         elif args.cmd == "import":
             text = Path(args.file).read_text(encoding="utf-8")
             if syncformat.is_encrypted(text):
@@ -2110,12 +2139,18 @@ def cli(argv):
                 store.groups, group_stats = syncformat.merge_groups(
                     store.groups, incoming_groups)
                 store.save_groups()
+            # 代理池合并按 id、updatedAt 新者胜（旧文件无此键为空池）
+            store.proxy_pool, pool_stats = syncformat.merge_proxy_pool(
+                store.proxy_pool, syncformat.parse_proxy_pool(text))
+            store.save_proxy_pool()
             for p in merged:
                 build_extension(store, p)
             print(f"导入完成：新增 {stats['added']}，覆盖 {stats['overwritten']}，"
                   f"保留本机 {stats['kept']}，副本 {stats['copied']}；"
                   f"群组新增 {group_stats['added']}，更新 {group_stats['updated']}，"
-                  f"保留 {group_stats['kept']}，新消息 {group_stats['messages_added']}")
+                  f"保留 {group_stats['kept']}，新消息 {group_stats['messages_added']}；"
+                  f"代理池节点新增 {pool_stats['nodes']['added']}，"
+                  f"更新 {pool_stats['nodes']['updated']}")
         elif args.cmd == "custom":
             p = store.get(args.profile)
             if not p:
@@ -2297,7 +2332,8 @@ def cli(argv):
             if args.cmd == "sync-push":
                 result = cloudsync.push(cfg["worker_url"], cfg["sync_id"],
                                         cfg["password"], store.profiles,
-                                        store.groups)
+                                        store.groups,
+                                        proxy_pool=store.proxy_pool)
                 store.save()  # 保存可能新生成的 uuid
                 if result.get("warning"):
                     print(result["warning"], file=sys.stderr)
@@ -2313,16 +2349,19 @@ def cli(argv):
             else:  # sync-pull
                 got = cloudsync.pull_and_merge(
                     cfg["worker_url"], cfg["sync_id"], cfg["password"],
-                    store.profiles, store.groups)
+                    store.profiles, store.groups,
+                    proxy_pool=store.proxy_pool)
                 if got is None:
                     print("远端暂无数据：先在任一端 sync-push 上传，"
                           "或检查同步 ID 是否填对。")
                     return 0
-                merged, merged_groups, stats, meta = got
+                merged, merged_groups, merged_pool, stats, meta = got
                 store.profiles = merged
                 store.groups = merged_groups
+                store.proxy_pool = merged_pool
                 store.save()
                 store.save_groups()
+                store.save_proxy_pool()
                 for p in merged:
                     build_extension(store, p)
                 if meta.get("warning"):
@@ -2507,6 +2546,9 @@ def run_gui(data_root=None, browser_path=None):
     lang_var = tk.StringVar(value=REGIONS[0]["language"])
     os_var = tk.StringVar(value="Windows")
     proxy_var = tk.StringVar()
+    pool_choice_var = tk.StringVar(value="（手填 / 不选）")
+    ip_result_var = tk.StringVar()
+    ip_check_state = {"running": False, "suggested_region": None}
     url_var = tk.StringVar()
     platform_var = tk.StringVar(value=DEFAULT_PLATFORM)
     home_var = tk.StringVar(value=PLATFORM_PRESETS[DEFAULT_PLATFORM])
@@ -2561,6 +2603,9 @@ def run_gui(data_root=None, browser_path=None):
         form, textvariable=platform_var, values=list(PLATFORM_PRESETS))
     region_combo = ttk.Combobox(
         form, textvariable=region_var, values=region_labels, state="readonly")
+    pool_combo = ttk.Combobox(
+        form, textvariable=pool_choice_var, values=["（手填 / 不选）"],
+        state="readonly")
     rows = [
         ("env_name", ttk.Entry(form, textvariable=name_var)),
         ("platform", platform_combo),
@@ -2578,17 +2623,127 @@ def run_gui(data_root=None, browser_path=None):
          ttk.Combobox(form, textvariable=os_var, values=["Windows", "macOS"],
                       state="readonly")),
         ("proxy_optional", ttk.Entry(form, textvariable=proxy_var)),
+        ("pool_select", pool_combo),
         ("start_url_optional", ttk.Entry(form, textvariable=url_var)),
     ]
-    for i, (label_key, widget) in enumerate(rows):
+    # 测速查 IP：按钮+结果区紧跟代理输入框下方（v0.5.3）
+    ip_check_frame = ttk.Frame(form)
+    ip_check_btn = reg(ttk.Button(ip_check_frame), "btn_ip_speed")
+    ip_check_btn.pack(side="left")
+    apply_region_btn = reg(ttk.Button(ip_check_frame), "btn_apply_region")
+    apply_region_btn.pack(side="left", padx=(8, 0))
+    apply_region_btn.configure(state="disabled")
+    ip_result_label = ttk.Label(form, textvariable=ip_result_var,
+                                wraplength=560, justify="left")
+    row_idx = 0
+    for label_key, widget in rows:
         reg(ttk.Label(form), label_key).grid(
-            row=i, column=0, sticky="w", pady=3)
-        widget.grid(row=i, column=1, sticky="ew", pady=3, padx=(8, 0))
+            row=row_idx, column=0, sticky="w", pady=3)
+        widget.grid(row=row_idx, column=1, sticky="ew", pady=3, padx=(8, 0))
+        row_idx += 1
+        if label_key == "proxy_optional":
+            ip_check_frame.grid(row=row_idx, column=1, sticky="w",
+                                pady=(0, 2), padx=(8, 0))
+            row_idx += 1
+            ip_result_label.grid(row=row_idx, column=1, sticky="w",
+                                 padx=(8, 0))
+            row_idx += 1
     form.columnconfigure(1, weight=1)
-    for j, hint_key in enumerate(("platform_hint", "proxy_hint")):
+    for hint_key in ("platform_hint", "proxy_hint"):
         hint = reg(ttk.Label(form), hint_key)
         muted_widgets.append(hint)
-        hint.grid(row=len(rows) + j, column=1, sticky="w")
+        hint.grid(row=row_idx, column=1, sticky="w")
+        row_idx += 1
+
+    # ---- 代理池下拉（账号表单选节点，保存链接快照） ----
+    pool_choice_map = {}
+
+    def refresh_pool_choices():
+        pool_choice_map.clear()
+        labels = ["（手填 / 不选）"]
+        for label, node in proxypool.pool_choice_labels(
+                store.proxy_pool["nodes"]):
+            labels.append(label)
+            pool_choice_map[label] = node
+        pool_combo.configure(values=labels)
+        if pool_choice_var.get() not in labels:
+            pool_choice_var.set("（手填 / 不选）")
+
+    def on_pool_choice(_event=None):
+        node = pool_choice_map.get(pool_choice_var.get())
+        if node:
+            # 写入链接快照：之后订阅刷新/节点删除都不影响这个账号
+            proxy_var.set(proxypool.account_proxy_text(node))
+            status_var.set(f"已从代理池选用「{node['name']}」，"
+                           "保存/创建后生效（存的是链接快照）。")
+
+    pool_combo.bind("<<ComboboxSelected>>", on_pool_choice)
+    refresh_pool_choices()
+
+    # ---- 测速查 IP（经代理/节点，绝不直连；线程跑，回调回主线程） ----
+    def start_ip_check(text, set_result, set_busy):
+        """text 为代理/节点文本。set_result(text, suggested_region|None)，
+        set_busy(bool)。空链接/解析错误立即报错，不发任何请求。"""
+        try:
+            ipquality.parse_proxy_link(text)
+        except ValueError as e:
+            set_result(f"⚠ {e}", None)
+            return
+        set_busy(True)
+        set_result("正在测速查 IP（经代理/节点连接数据源，约几秒）…", None)
+
+        def work():
+            try:
+                result = ipquality.probe(text, timeout=10)
+            except Exception as e:  # 含 core 缺失/全部源失败，明确报错不直连
+                root.after(0, finish, f"测速失败：{e}", None)
+                return
+            check = ipquality.check_consistency(
+                result["merged"], tz_var.get().strip(),
+                lang_var.get().strip(), REGIONS)
+            text_out = ipquality.format_report(result)
+            suggested = None
+            if check["warning"]:
+                text_out += "\n" + check["warning"]
+                suggested = check["suggested_region"]
+            root.after(0, finish, text_out, suggested)
+
+        def finish(text_out, suggested):
+            set_busy(False)
+            set_result(text_out, suggested)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def run_form_ip_check():
+        if ip_check_state["running"]:
+            return
+
+        def set_result(text_out, suggested):
+            ip_result_var.set(text_out)
+            ip_check_state["suggested_region"] = suggested
+            apply_region_btn.configure(
+                state="normal" if suggested else "disabled")
+
+        def set_busy(busy):
+            ip_check_state["running"] = busy
+            ip_check_btn.configure(state="disabled" if busy else "normal")
+
+        start_ip_check(proxy_var.get().strip(), set_result, set_busy)
+
+    def apply_suggested_region():
+        region = REGION_BY_ID.get(ip_check_state["suggested_region"] or "")
+        if not region:
+            return
+        region_var.set(region["label"])
+        tz_var.set(region["timezone"])
+        lang_var.set(region["language"])
+        apply_region_btn.configure(state="disabled")
+        status_var.set(f"已套用地区预设「{region['label']}」"
+                       f"（{region['timezone']} / {region['language']}），"
+                       "保存/创建后生效。")
+
+    ip_check_btn.configure(command=run_form_ip_check)
+    apply_region_btn.configure(command=apply_suggested_region)
 
     def apply_platform_preset(_event=None):
         preset = preset_home_url(platform_var.get(), home_var.get())
@@ -2667,6 +2822,11 @@ def run_gui(data_root=None, browser_path=None):
         lang_var.set(fp.get("language", ""))
         os_var.set("macOS" if fp["os"] == "macos" else "Windows")
         proxy_var.set(p.get("proxy_node") or proxy_to_text(p.get("proxy")))
+        pool_choice_var.set("（手填 / 不选）")
+        for label, node in pool_choice_map.items():
+            if node["link"] == proxy_var.get().strip():
+                pool_choice_var.set(label)
+                break
         url_var.set(p.get("start_url") or "")
         detail.configure(state="normal")
         detail.delete("1.0", "end")
@@ -2872,13 +3032,15 @@ def run_gui(data_root=None, browser_path=None):
             filetypes=[("同步文件", "*.fbrowser"), ("全部文件", "*.*")])
         if not path:
             return
-        plain = syncformat.build_export(store.profiles, include_cookies=True,
-                                        groups=store.groups)
+        plain = syncformat.build_export(
+            store.profiles, include_cookies=True, groups=store.groups,
+            proxy_pool=store.proxy_pool)
         text = syncformat.encrypt_text(plain, password) if password else plain
         Path(path).write_text(text, encoding="utf-8")
         store.save()
         status_var.set(f"已导出 {len(store.profiles)} 个环境、"
-                       f"{len(store.groups)} 个群组到 {path}，"
+                       f"{len(store.groups)} 个群组、代理池 "
+                       f"{len(store.proxy_pool['nodes'])} 个节点到 {path}，"
                        "传到手机/另一台电脑导入即可。")
 
     @guard
@@ -2914,13 +3076,19 @@ def run_gui(data_root=None, browser_path=None):
             store.groups, group_stats = syncformat.merge_groups(
                 store.groups, incoming_groups)
             store.save_groups()
+        store.proxy_pool, pool_stats = syncformat.merge_proxy_pool(
+            store.proxy_pool, syncformat.parse_proxy_pool(text))
+        store.save_proxy_pool()
+        refresh_pool_choices()
         for p in merged:
             build_extension(store, p)
         refresh(merged[0]["id"] if merged else None)
         status_var.set(f"导入完成：新增 {stats['added']}，覆盖 {stats['overwritten']}，"
                        f"保留本机 {stats['kept']}；群组新增 {group_stats['added']}，"
                        f"更新 {group_stats['updated']}，新消息 "
-                       f"{group_stats['messages_added']}。")
+                       f"{group_stats['messages_added']}；代理池节点新增 "
+                       f"{pool_stats['nodes']['added']}，更新 "
+                       f"{pool_stats['nodes']['updated']}。")
 
     # ---- 账号同步（v0.5.1）：手动上传/下载 + 自动同步 ----
     # 自动同步：开关开启且配置完整时，启动拉取合并；数据变更后节流
@@ -2944,10 +3112,12 @@ def run_gui(data_root=None, browser_path=None):
         """report(text) 展示结果。快照深拷贝，避免线程里读到一半被改。"""
         profiles = copy.deepcopy(store.profiles)
         groups = copy.deepcopy(store.groups)
+        pool = copy.deepcopy(store.proxy_pool)
 
         def work():
             return cloudsync.push(cfg["worker_url"], cfg["sync_id"],
-                                  cfg["password"], profiles, groups)
+                                  cfg["password"], profiles, groups,
+                                  proxy_pool=pool)
 
         def done(result):
             cloud_dirty["value"] = False
@@ -2978,16 +3148,21 @@ def run_gui(data_root=None, browser_path=None):
                 report(tr("sync_no_remote"))
                 return
             plain, meta = got
-            merged, merged_groups, stats = cloudsync.merge_cloud_payload(
-                store.profiles, store.groups, plain)
+            (merged, merged_groups, merged_pool,
+             stats) = cloudsync.merge_cloud_payload(
+                store.profiles, store.groups, plain,
+                proxy_pool=store.proxy_pool)
             store.profiles = merged
             store.groups = merged_groups
+            store.proxy_pool = merged_pool
             store.suppress_change = True
             try:
                 store.save()
                 store.save_groups()
+                store.save_proxy_pool()
             finally:
                 store.suppress_change = False
+            refresh_pool_choices()
             for p in merged:
                 build_extension(store, p)
             refresh(merged[0]["id"] if merged else None)
@@ -3002,9 +3177,12 @@ def run_gui(data_root=None, browser_path=None):
                       g_added=g["added"], g_updated=g["updated"],
                       g_msgs=g["messages_added"]))
             # 拉取合并带来了新数据时推送收敛，让远端也是合并后的全集
+            pool_stats = stats.get("proxy_pool", {}).get("nodes", {})
             if auto and (stats["added"] or stats["overwritten"]
                          or g["added"] or g["updated"]
-                         or g["messages_added"]):
+                         or g["messages_added"]
+                         or pool_stats.get("added")
+                         or pool_stats.get("updated")):
                 cloud_dirty["value"] = True
                 auto_pusher.schedule()
         cloud_run(work, done,
@@ -3757,6 +3935,354 @@ def run_gui(data_root=None, browser_path=None):
         ttk.Button(btns2, text="关闭", command=win.destroy).pack(side="left")
         refresh_groups(store.groups[0]["uuid"] if store.groups else None)
 
+    def proxy_pool_dialog():
+        """代理池管理（v0.5.3）：节点/订阅增删、搜索筛选、测速查IP。
+        账号选用节点存链接快照，订阅刷新不影响已绑账号。"""
+        win = tk.Toplevel(root)
+        win.title("代理池")
+        win.geometry("960x660")
+        win.transient(root)
+        ttk.Label(
+            win, foreground="#666", wraplength=920, padding=(10, 8),
+            text="节点/订阅含凭据，只存本机数据目录与加密同步，不要外传。"
+                 "订阅链接通常含 token 凭据，不要发给别人。"
+                 "账号选用节点时存链接快照，订阅刷新后节点消失也不影响账号。"
+        ).pack(anchor="w")
+        body_p = ttk.Frame(win, padding=(10, 0, 10, 6))
+        body_p.pack(fill="both", expand=True)
+
+        # 左：订阅列表
+        left_p = ttk.Frame(body_p)
+        left_p.pack(side="left", fill="y")
+        ttk.Label(left_p, text="订阅").pack(anchor="w")
+        sub_list = tk.Listbox(left_p, width=26, exportselection=False)
+        sub_list.pack(fill="y", expand=True, pady=4)
+        surface_widgets.append(sub_list)
+        sub_btns = ttk.Frame(left_p)
+        sub_btns.pack(fill="x")
+
+        # 右：搜索/筛选 + 节点列表
+        right_p = ttk.Frame(body_p, padding=(12, 0, 0, 0))
+        right_p.pack(side="left", fill="both", expand=True)
+        filter_row = ttk.Frame(right_p)
+        filter_row.pack(fill="x")
+        ttk.Label(filter_row, text="搜索").pack(side="left")
+        search_var = tk.StringVar()
+        ttk.Entry(filter_row, textvariable=search_var, width=22).pack(
+            side="left", padx=(4, 10))
+        ttk.Label(filter_row, text="来源").pack(side="left")
+        source_filter_var = tk.StringVar(value="全部")
+        source_combo = ttk.Combobox(filter_row, textvariable=source_filter_var,
+                                    values=["全部", "手动添加"],
+                                    state="readonly", width=14)
+        source_combo.pack(side="left", padx=(4, 10))
+        ttk.Label(filter_row, text="协议").pack(side="left")
+        proto_filter_var = tk.StringVar(value="全部")
+        proto_combo = ttk.Combobox(filter_row, textvariable=proto_filter_var,
+                                   values=["全部"], state="readonly", width=12)
+        proto_combo.pack(side="left", padx=(4, 0))
+        node_list = tk.Listbox(right_p, exportselection=False)
+        node_list.pack(fill="both", expand=True, pady=6)
+        surface_widgets.append(node_list)
+        pool_result_var = tk.StringVar()
+        ttk.Label(right_p, textvariable=pool_result_var, wraplength=640,
+                  justify="left").pack(anchor="w")
+        displayed_nodes = []
+
+        def selected_node():
+            sel = node_list.curselection()
+            if not sel or sel[0] >= len(displayed_nodes):
+                return None
+            return displayed_nodes[sel[0]]
+
+        def selected_sub():
+            sel = sub_list.curselection()
+            subs = store.proxy_pool["subscriptions"]
+            if not sel or sel[0] >= len(subs):
+                return None
+            return subs[sel[0]]
+
+        def refresh_pool(select_node_id=None):
+            pool = store.proxy_pool
+            sub_list.delete(0, "end")
+            for sub in pool["subscriptions"]:
+                count = sum(1 for n in pool["nodes"]
+                            if n["source"] == sub["id"])
+                sub_list.insert("end", f"{sub['name']}（{count} 节点）")
+            source_combo.configure(
+                values=["全部", "手动添加"]
+                + [s["name"] for s in pool["subscriptions"]])
+            protos = sorted({proxypool.protocol_of(n["link"])
+                             for n in pool["nodes"]})
+            proto_combo.configure(values=["全部"] + protos)
+            source_filter = ""
+            if source_filter_var.get() == "手动添加":
+                source_filter = "manual"
+            elif source_filter_var.get() != "全部":
+                sub = next((s for s in pool["subscriptions"]
+                            if s["name"] == source_filter_var.get()), None)
+                source_filter = sub["id"] if sub else ""
+            proto_filter = ("" if proto_filter_var.get() == "全部"
+                            else proto_filter_var.get())
+            displayed_nodes.clear()
+            displayed_nodes.extend(proxypool.filter_nodes(
+                pool["nodes"], query=search_var.get(),
+                source_filter=source_filter, protocol_filter=proto_filter))
+            node_list.delete(0, "end")
+            for node in displayed_nodes:
+                node_list.insert(
+                    "end", proxypool.node_label(node, pool["subscriptions"]))
+            if select_node_id:
+                for i, node in enumerate(displayed_nodes):
+                    if node["id"] == select_node_id:
+                        node_list.selection_set(i)
+                        break
+            refresh_pool_choices()
+
+        def save_pool(select_node_id=None):
+            store.save_proxy_pool()
+            refresh_pool(select_node_id)
+
+        search_var.trace_add("write", lambda *_a: refresh_pool())
+        source_combo.bind("<<ComboboxSelected>>",
+                          lambda _e: refresh_pool())
+        proto_combo.bind("<<ComboboxSelected>>", lambda _e: refresh_pool())
+
+        def add_single():
+            link = simpledialog.askstring(
+                "添加节点", "粘贴节点/代理链接（vless://、socks5:// 等）：",
+                parent=win)
+            if link is None:
+                return
+            link = link.strip()
+            if not link:
+                messagebox.showerror("出错了", "链接不能为空", parent=win)
+                return
+            try:
+                ipquality.parse_proxy_link(link)  # 先验证能解析
+            except ValueError as e:
+                messagebox.showerror("出错了", str(e), parent=win)
+                return
+            name = simpledialog.askstring(
+                "添加节点", "节点名称（可空，自动取链接里的名字）：",
+                parent=win)
+            if name is None:
+                return
+            node = proxypool.make_node(link, name=name)
+            nodes, added, _skipped = proxypool.add_nodes(
+                store.proxy_pool["nodes"], [node])
+            if not added:
+                messagebox.showinfo("代理池", "这个链接已在代理池里了。",
+                                    parent=win)
+                return
+            store.proxy_pool["nodes"] = nodes
+            save_pool(node["id"])
+            status_var.set(f"已添加节点「{node['name']}」到代理池。")
+
+        def add_batch():
+            dlg = tk.Toplevel(win)
+            dlg.title("批量添加节点")
+            dlg.geometry("620x420")
+            dlg.transient(win)
+            ttk.Label(dlg, padding=(10, 8), wraplength=590,
+                      text="每行一个节点/代理链接粘贴进来（也支持整段 "
+                           "base64 订阅内容），重复链接自动跳过。").pack(
+                               anchor="w")
+            text = tk.Text(dlg, height=14, wrap="word")
+            text.pack(fill="both", expand=True, padx=10)
+            surface_widgets.append(text)
+
+            def confirm():
+                try:
+                    links = proxypool.parse_pasted_links(
+                        text.get("1.0", "end"))
+                except ValueError as e:
+                    messagebox.showerror("出错了", str(e), parent=dlg)
+                    return
+                new_nodes = [proxypool.make_node(link) for link in links]
+                nodes, added, skipped = proxypool.add_nodes(
+                    store.proxy_pool["nodes"], new_nodes)
+                store.proxy_pool["nodes"] = nodes
+                save_pool()
+                status_var.set(f"批量添加完成：新增 {added} 个节点，"
+                               f"跳过重复 {skipped} 个。")
+                dlg.destroy()
+
+            btns = ttk.Frame(dlg, padding=10)
+            btns.pack(fill="x")
+            ttk.Button(btns, text="添加", command=confirm).pack(
+                side="left", padx=(0, 8))
+            ttk.Button(btns, text="取消", command=dlg.destroy).pack(
+                side="left")
+            apply_appearance()
+
+        def fetch_and_apply(sub, is_new):
+            """线程拉取订阅并落池；失败明确报错。"""
+            pool_result_var.set(f"正在拉取订阅「{sub['name']}」…")
+
+            def work():
+                try:
+                    links = proxypool.fetch_subscription(sub["url"])
+                except ValueError as e:
+                    root.after(0, lambda err=e: (
+                        pool_result_var.set(""),
+                        messagebox.showerror("订阅拉取失败", str(err),
+                                             parent=win)))
+                    return
+                root.after(0, apply_links, links)
+
+            def apply_links(links):
+                nodes, stats = proxypool.refresh_subscription_nodes(
+                    store.proxy_pool["nodes"], sub["id"], links)
+                store.proxy_pool["nodes"] = nodes
+                if is_new:
+                    store.proxy_pool["subscriptions"].append(sub)
+                else:
+                    for s in store.proxy_pool["subscriptions"]:
+                        if s["id"] == sub["id"]:
+                            s["updatedAt"] = proxypool.now_ms()
+                save_pool()
+                pool_result_var.set(
+                    f"订阅「{sub['name']}」{'添加' if is_new else '刷新'}完成："
+                    f"新增 {stats['added']}，保留 {stats['kept']}，"
+                    f"移除 {stats['removed']} 个节点。")
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def add_subscription():
+            url = simpledialog.askstring(
+                "添加订阅",
+                "订阅链接（http/https，支持 base64 与明文订阅）：\n"
+                "⚠ 订阅链接通常含 token 凭据，不要发给别人。",
+                parent=win)
+            if url is None:
+                return
+            name = simpledialog.askstring(
+                "添加订阅", "订阅名称（可空，默认用域名）：", parent=win)
+            if name is None:
+                return
+            try:
+                sub = proxypool.make_subscription(name, url)
+            except ValueError as e:
+                messagebox.showerror("出错了", str(e), parent=win)
+                return
+            if any(s["url"] == sub["url"]
+                   for s in store.proxy_pool["subscriptions"]):
+                messagebox.showinfo("代理池", "这个订阅链接已添加过了。",
+                                    parent=win)
+                return
+            fetch_and_apply(sub, is_new=True)
+
+        def refresh_subscription():
+            sub = selected_sub()
+            if not sub:
+                messagebox.showerror("出错了", "先在左边选一个订阅",
+                                     parent=win)
+                return
+            fetch_and_apply(sub, is_new=False)
+
+        def delete_subscription():
+            sub = selected_sub()
+            if not sub:
+                messagebox.showerror("出错了", "先在左边选一个订阅",
+                                     parent=win)
+                return
+            if not messagebox.askyesno(
+                    "确认删除",
+                    f"删除订阅「{sub['name']}」及其节点？"
+                    "已选用这些节点的账号存的是链接快照，不受影响。",
+                    parent=win):
+                return
+            store.proxy_pool["subscriptions"] = [
+                s for s in store.proxy_pool["subscriptions"]
+                if s["id"] != sub["id"]]
+            store.proxy_pool["nodes"] = [
+                n for n in store.proxy_pool["nodes"]
+                if n["source"] != sub["id"]]
+            save_pool()
+            status_var.set(f"已删除订阅「{sub['name']}」及其节点。")
+
+        def test_node():
+            node = selected_node()
+            if not node:
+                messagebox.showerror("出错了", "先选一个节点", parent=win)
+                return
+            pool_result_var.set(f"「{node['name']}」测速中…")
+
+            def set_result(text_out, _suggested):
+                pool_result_var.set(f"「{node['name']}」\n{text_out}")
+
+            start_ip_check(node["link"], set_result, lambda _busy: None)
+
+        def delete_node():
+            node = selected_node()
+            if not node:
+                messagebox.showerror("出错了", "先选一个节点", parent=win)
+                return
+            if not messagebox.askyesno(
+                    "确认删除", f"从代理池删除节点「{node['name']}」？"
+                    "已选用它的账号存的是链接快照，不受影响。", parent=win):
+                return
+            store.proxy_pool["nodes"] = [
+                n for n in store.proxy_pool["nodes"]
+                if n["id"] != node["id"]]
+            save_pool()
+            status_var.set(f"已删除节点「{node['name']}」。")
+
+        def rename_node():
+            node = selected_node()
+            if not node:
+                messagebox.showerror("出错了", "先选一个节点", parent=win)
+                return
+            name = simpledialog.askstring(
+                "重命名节点", "节点名称：", initialvalue=node["name"],
+                parent=win)
+            if name is None:
+                return
+            note = simpledialog.askstring(
+                "节点备注", "备注（可空）：", initialvalue=node["note"],
+                parent=win)
+            if note is None:
+                return
+            store.proxy_pool["nodes"] = proxypool.rename_node(
+                store.proxy_pool["nodes"], node["id"],
+                name=name, note=note)
+            save_pool(node["id"])
+            status_var.set(f"已更新节点「{name.strip() or node['name']}」。")
+
+        def use_node():
+            node = selected_node()
+            if not node:
+                messagebox.showerror("出错了", "先选一个节点", parent=win)
+                return
+            proxy_var.set(proxypool.account_proxy_text(node))
+            for label, mapped in pool_choice_map.items():
+                if mapped["id"] == node["id"]:
+                    pool_choice_var.set(label)
+                    break
+            status_var.set(f"已选用代理池节点「{node['name']}」填入表单，"
+                           "保存/创建后生效（存链接快照）。")
+            win.destroy()
+
+        for text_label, cmd in [("添加订阅", add_subscription),
+                                ("刷新", refresh_subscription),
+                                ("删除", delete_subscription)]:
+            ttk.Button(sub_btns, text=text_label, command=cmd).pack(
+                side="left", padx=(0, 6))
+        node_btns = ttk.Frame(right_p, padding=(0, 8, 0, 0))
+        node_btns.pack(fill="x")
+        for text_label, cmd in [("添加单个", add_single),
+                                ("批量粘贴", add_batch),
+                                ("测速查 IP", test_node),
+                                ("选用到表单", use_node),
+                                ("重命名/备注", rename_node),
+                                ("删除节点", delete_node),
+                                ("关闭", win.destroy)]:
+            ttk.Button(node_btns, text=text_label, command=cmd).pack(
+                side="left", padx=(0, 6))
+        refresh_pool()
+        apply_appearance()
+
     buttons = ttk.Frame(right)
     buttons.pack(fill="x", pady=(10, 0))
     button_rows = [
@@ -3769,7 +4295,8 @@ def run_gui(data_root=None, browser_path=None):
          ("btn_copy", copy_profile),
          ("btn_regen", regen_fingerprint),
          ("btn_delete", delete_profile)],
-        [("btn_cookie", cookie_import_dialog),
+        [("btn_proxy_pool", proxy_pool_dialog),
+         ("btn_cookie", cookie_import_dialog),
          ("btn_quota", quota_dashboard),
          ("btn_groups", groups_dialog),
          ("btn_export", export_sync),
@@ -3801,7 +4328,8 @@ def run_gui(data_root=None, browser_path=None):
                 result = cloudsync.push(
                     cfg["worker_url"], cfg["sync_id"], cfg["password"],
                     copy.deepcopy(store.profiles),
-                    copy.deepcopy(store.groups))
+                    copy.deepcopy(store.groups),
+                    proxy_pool=copy.deepcopy(store.proxy_pool))
                 cloud_record_result(store, cfg, "退出前自动上传",
                                     result["updated_at"])
             except Exception as e:
