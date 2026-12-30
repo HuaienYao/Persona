@@ -53,7 +53,15 @@
 
 ### 电脑版（Windows / macOS）
 
-解压 `releases/fingerprint-browser-desktop.zip`，Windows 双击 `启动.bat`，macOS 双击 `start.command`（需 Python 3）。使用本机 Chrome/Edge，每环境独立数据目录与代理；节点功能按需下载官方 sing-box 核心（用户点击确认后下载并校验 SHA-256）。
+分两个类别，数据格式完全相同、可互拷迁移：
+
+| 类别 | 包 | 大小 | 适合 |
+|---|---|---|---|
+| 轻量版 | `fingerprint-browser-desktop.zip` | 约 100–200KB | 已装 Python 3.10+：解压后 Windows 双击 `启动.bat`，macOS 双击 `start.command`；Win/Mac/Linux 通用 |
+| 绿色免装版（Windows） | `persona-desktop-windows-portable.zip` | 约 18MB（带 Python 运行时） | 不想装 Python：解压双击 `千面.exe` |
+| 绿色免装版（Mac） | `persona-desktop-macos-portable.zip` | 约 42MB（双架构运行时） | 不想装 Python：解压双击 `千面.app`，Apple Silicon 与 Intel 通用 |
+
+绿色版无代码签名，首次打开会有未知开发者警告，放行方法见包内 README。两类都使用本机 Chrome/Edge（浏览器不打包），每环境独立数据目录与代理；节点功能按需下载官方 sing-box 核心（用户点击确认后下载并校验 SHA-256）。界面为与手机版同审美的卡片式 Web UI，支持测速查 IP（含直连）、代理池、额度自动获取、审批提醒、群聊广播填充。
 
 ## 使用说明
 
@@ -88,7 +96,7 @@ cd android
 
 需要 JDK 17 与 Android SDK（platform 34、build-tools）。full 版需要 sing-box 官方 `libbox`（arm64）放入对应目录，详见 `android/README.md`。签名密钥不在仓库内，请自备 keystore。
 
-电脑版为 Python 标准库实现（Tkinter 界面），`python3 app.py` 直接运行；测试：
+电脑版为 Python 标准库实现，`python3 app.py` 直接运行：默认打开与手机版同审美的卡片式 Web UI（本地 127.0.0.1 随机端口 + token 校验，Chrome/Edge `--app` 窗口），旧 Tk 界面可用 `--tk` 回退；经 CDP 支持 Muse 额度自动获取、审批卡检测提醒（只提醒不自动点）、群聊广播填充（只填不发）。测试：
 
 ```bash
 cd desktop && python3 -m unittest discover tests

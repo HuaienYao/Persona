@@ -1,5 +1,7 @@
 package com.hirosi.fpbrowser;
 
+import android.animation.Animator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -8,6 +10,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -16,11 +21,16 @@ import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -2912,13 +2922,12 @@ public class MainActivity extends Activity {
                 })));
         layout.addView(proxyTestView(() -> {
             String link = linkInput.getText().toString().trim();
-            if (link.isEmpty()) return null;
-            Env probe = new Env();
-            applyLinkToEnv(probe, link);
+            Env probe = new Env(); // empty link: proxyType stays "none" = direct
+            if (!link.isEmpty()) applyLinkToEnv(probe, link);
             return probe;
         }, idx -> regionSpinner.setSelection(idx + 1),
                 () -> new String[]{tzInput.getText().toString(),
-                        langInput.getText().toString()}));
+                        langInput.getText().toString()}, true));
         layout.addView(label(t("cookie_import_optional")));
         layout.addView(cookieInput);
         layout.addView(cookieDomainInput);
@@ -3502,8 +3511,10 @@ public class MainActivity extends Activity {
                 probe.proxyType = type;
                 probe.proxyLink = link;
             } else if ("none".equals(type)) {
-                if (link.isEmpty()) return null;
-                applyLinkToEnv(probe, link);
+                // Empty link = direct account: probe the local egress.
+                // A pasted link still wins and is probed as a proxy.
+                probe.proxyType = "none";
+                if (!link.isEmpty()) applyLinkToEnv(probe, link);
             } else {
                 probe.proxyType = type;
                 probe.proxyHost = hostInput.getText().toString().trim();
@@ -3520,7 +3531,7 @@ public class MainActivity extends Activity {
             return probe;
         }, idx -> regionSpinner.setSelection(idx + 1),
                 () -> new String[]{tzInput.getText().toString(),
-                        langInput.getText().toString()}));
+                        langInput.getText().toString()}, true));
         layout.setPadding(dp(2), dp(2), dp(2), dp(8));
         showFormSheet(tf("edit_env_title", e.name), e.summary(),
                 layout, true, t("save"), cAccent(), () -> {
@@ -3691,19 +3702,30 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------ 测速查 IP
-    /**
-     * "测速查 IP" block for the new/edit sheets: button + result card.
-     * probeEnv builds a throwaway Env from the current form fields (null =
-     * nothing to test); applyRegion applies a REGION_PRESETS index to the
-     * form; currentTzLang returns {timezone, language} currently chosen.
-     * The probe runs through a TEMPORARY local forwarder (own LocalProxy /
-     * own SingBoxManager) so the foreground account's egress is untouched,
-     * and never falls back to a direct connection.
-     */
+    /** Proxy-only variant (proxy-pool node test: never direct). */
     private LinearLayout proxyTestView(
             java.util.function.Supplier<Env> probeEnv,
             java.util.function.IntConsumer applyRegion,
             java.util.function.Supplier<String[]> currentTzLang) {
+        return proxyTestView(probeEnv, applyRegion, currentTzLang, false);
+    }
+
+    /**
+     * "测速查 IP" block: button + result card. probeEnv builds a throwaway
+     * Env from the current form fields (null = nothing to test);
+     * applyRegion applies a REGION_PRESETS index to the form;
+     * currentTzLang returns {timezone, language} currently chosen.
+     * Proxy mode runs through a TEMPORARY local forwarder (own LocalProxy /
+     * own SingBoxManager) so the foreground account's egress is untouched,
+     * and never falls back to a direct connection. When allowDirect (new /
+     * edit account sheets) and the form has no proxy/node, the probe goes
+     * direct and measures this device's own egress, labelled as such.
+     */
+    private LinearLayout proxyTestView(
+            java.util.function.Supplier<Env> probeEnv,
+            java.util.function.IntConsumer applyRegion,
+            java.util.function.Supplier<String[]> currentTzLang,
+            boolean allowDirect) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
@@ -3711,51 +3733,34 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         boxLp.setMargins(0, dp(8), 0, dp(4));
         box.setLayoutParams(boxLp);
-        Button testBtn = btn(en() ? "⚡ Test speed & IP" : "⚡ 测速查 IP", null);
+        Button testBtn = btn(t("ip_test"), null);
         testBtn.setTextColor(Color.WHITE);
         testBtn.setBackground(rippleBg(cAccent(), 0, 999));
         LinearLayout resultBox = new LinearLayout(this);
         resultBox.setOrientation(LinearLayout.VERTICAL);
         resultBox.setVisibility(View.GONE);
         box.addView(testBtn);
-        box.addView(tipText(en()
-                ? "Probes through this proxy only (never direct): exit IP, "
-                  + "IPPure coefficient, purity and Muse latency. The exit "
-                  + "IP is visible to IPPure/ip-api/ipwho.is/ipapi.co."
-                : "只经此代理探测（绝不直连）：出口 IP、IPPure 纯净度系数、"
-                  + "IP 质量与 Muse 延迟。出口 IP 会被 IPPure/ip-api/"
-                  + "ipwho.is/ipapi.co 看到。"));
+        box.addView(tipText(t(allowDirect
+                ? "ip_test_tip_direct" : "ip_test_tip_proxy")));
         box.addView(resultBox);
         final boolean[] running = {false};
         testBtn.setOnClickListener(v -> {
             if (running[0]) return;
             Env probe = probeEnv.get();
-            if (probe == null || "none".equals(probe.proxyType)) {
-                toast(en() ? "Paste a proxy/node link first"
-                        : "请先粘贴代理/节点链接");
+            int mode = probe == null ? IpQuality.MODE_INVALID
+                    : IpQuality.probeMode(probe.proxyType, allowDirect);
+            if (mode == IpQuality.MODE_INVALID) {
+                toast(t("ip_paste_first"));
                 return;
             }
+            final boolean direct = mode == IpQuality.MODE_DIRECT;
             running[0] = true;
             testBtn.setEnabled(false);
-            testBtn.setText(en() ? "Testing…" : "测速中…");
+            testBtn.setText(t("ip_testing"));
             resultBox.setVisibility(View.VISIBLE);
             resultBox.removeAllViews();
-            LinearLayout loading = new LinearLayout(this);
-            loading.setOrientation(LinearLayout.HORIZONTAL);
-            loading.setGravity(Gravity.CENTER_VERTICAL);
-            loading.setPadding(dp(14), dp(12), dp(14), dp(12));
-            loading.setBackground(rounded(cCard(), cBorder(), 18));
-            ProgressBar spinner = new ProgressBar(this);
-            spinner.setIndeterminateTintList(
-                    ColorStateList.valueOf(cAccent()));
-            loading.addView(spinner, new LinearLayout.LayoutParams(
-                    dp(22), dp(22)));
-            TextView lt = text(en()
-                    ? "  Probing exit via proxy (IPPure + 3 sources)…"
-                    : "  经代理探测出口中（IPPure + 三源交叉）…",
-                    12, cMuted(), false);
-            loading.addView(lt);
-            resultBox.addView(loading);
+            final List<Animator> probeAnims = new ArrayList<>();
+            resultBox.addView(ipLoadingCard(direct, probeAnims, running));
             new Thread(() -> {
                 IpQuality.Probe result = null;
                 String error = null;
@@ -3764,7 +3769,11 @@ public class MainActivity extends Activity {
                 java.io.File probeCache = null;
                 try {
                     IpQuality.Endpoint ep;
-                    switch (probe.proxyType) {
+                    switch (direct ? "none" : probe.proxyType) {
+                        case "none":
+                            // Direct account: measure the local egress.
+                            ep = IpQuality.Endpoint.direct();
+                            break;
                         case "http":
                         case "https":
                         case "socks5": {
@@ -3818,19 +3827,30 @@ public class MainActivity extends Activity {
                 final String fe = error;
                 runOnUiThread(() -> {
                     running[0] = false;
+                    for (Animator a : probeAnims) a.cancel();
                     testBtn.setEnabled(true);
-                    testBtn.setText(en() ? "⚡ Test again" : "⚡ 重新测速查 IP");
+                    testBtn.setText(t("ip_test_again"));
                     resultBox.removeAllViews();
                     if (fe != null) {
                         LinearLayout err = new LinearLayout(this);
                         err.setOrientation(LinearLayout.VERTICAL);
                         err.setPadding(dp(14), dp(12), dp(14), dp(12));
                         err.setBackground(rounded(cCard(), 0xFFE5484D, 18));
-                        err.addView(text(en() ? "✗ Probe failed (no direct fallback)"
-                                : "✗ 测速失败（未直连泄露本机 IP）",
+                        err.addView(text(t(direct
+                                ? "ip_failed_direct" : "ip_failed_proxy"),
                                 13, 0xFFE5484D, true));
                         err.addView(text(fe, 12, cMuted(), false));
                         resultBox.addView(err);
+                        fadeUp(err, 0);
+                        if (!reducedMotion()) {
+                            ValueAnimator shake = ValueAnimator.ofFloat(
+                                    -dp(7), dp(5), -dp(3), 0f);
+                            shake.setDuration(animDur(420));
+                            shake.addUpdateListener(a ->
+                                    err.setTranslationX(
+                                            (Float) a.getAnimatedValue()));
+                            shake.start();
+                        }
                     } else {
                         resultBox.addView(proxyResultCard(
                                 fr, applyRegion, currentTzLang));
@@ -3846,6 +3866,332 @@ public class MainActivity extends Activity {
         if (score >= 75) return 0xFF2E9E5B;
         if (score >= 55) return 0xFFF5A623;
         return 0xFFE5484D;
+    }
+
+    // ------------------------------------------------ 测速动画 helpers
+    /** System animator duration scale (0 = animations off in settings /
+     *  developer options): all probe animation respects it, so low-end
+     *  devices / reduced-motion users get a static card, no jank. */
+    private float animScale() {
+        try {
+            return Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        } catch (Exception e) {
+            return 1f;
+        }
+    }
+
+    private boolean reducedMotion() { return animScale() == 0f; }
+
+    private long animDur(long ms) {
+        float scale = animScale();
+        return scale <= 0 ? 0 : Math.max(1, Math.round(ms * scale));
+    }
+
+    private void popIn(View v, long delayMs) {
+        if (reducedMotion()) return;
+        v.setAlpha(0f);
+        v.setScaleX(0.65f);
+        v.setScaleY(0.65f);
+        v.setTranslationY(dp(10));
+        v.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setStartDelay(animDur(delayMs))
+                .setDuration(animDur(460))
+                .setInterpolator(new OvershootInterpolator(1.5f)).start();
+    }
+
+    private void fadeUp(View v, long delayMs) {
+        if (reducedMotion()) return;
+        v.setAlpha(0f);
+        v.setTranslationY(dp(13));
+        v.animate().alpha(1f).translationY(0f)
+                .setStartDelay(animDur(delayMs))
+                .setDuration(animDur(400))
+                .setInterpolator(new DecelerateInterpolator()).start();
+    }
+
+    /** Number roll-up (score / latency / IPPure coefficient). */
+    private void countUp(TextView v, long target, String suffix,
+                         long delayMs) {
+        if (reducedMotion()) {
+            v.setText(target + suffix);
+            return;
+        }
+        v.setText("0" + suffix);
+        ValueAnimator a = ValueAnimator.ofInt(0, (int) target);
+        a.setStartDelay(animDur(delayMs));
+        a.setDuration(animDur(950));
+        a.setInterpolator(new DecelerateInterpolator());
+        a.addUpdateListener(an ->
+                v.setText(an.getAnimatedValue() + suffix));
+        a.start();
+    }
+
+    /** Animated score ring: arc sweep fills to score/100 of a circle. */
+    private class ScoreRingView extends View {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint prog = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private float sweep = 0f;
+
+        ScoreRingView(int color) {
+            super(MainActivity.this);
+            track.setStyle(Paint.Style.STROKE);
+            track.setStrokeWidth(dp(7));
+            track.setColor(cTile());
+            prog.setStyle(Paint.Style.STROKE);
+            prog.setStrokeWidth(dp(7));
+            prog.setStrokeCap(Paint.Cap.ROUND);
+            prog.setColor(color);
+        }
+
+        void animateTo(float targetSweep, long delayMs) {
+            if (reducedMotion()) {
+                sweep = targetSweep;
+                invalidate();
+                return;
+            }
+            ValueAnimator a = ValueAnimator.ofFloat(0f, targetSweep);
+            a.setStartDelay(animDur(delayMs));
+            a.setDuration(animDur(1150));
+            a.setInterpolator(new DecelerateInterpolator());
+            a.addUpdateListener(an -> {
+                sweep = (Float) an.getAnimatedValue();
+                invalidate();
+            });
+            a.start();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float inset = dp(5);
+            rect.set(inset, inset, getWidth() - inset,
+                    getHeight() - inset);
+            canvas.drawArc(rect, 0, 360, false, track);
+            if (sweep > 0) {
+                canvas.drawArc(rect, -90, sweep, false, prog);
+            }
+        }
+    }
+
+    /** Purity/risk meter row: label + animated fill + value. */
+    private LinearLayout meterRow(String label, float frac, int color,
+                                  String value, long delayMs) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(0, dp(4), 0, 0);
+        row.setLayoutParams(rowLp);
+        TextView lab = text(label, 11, cMuted(), true);
+        row.addView(lab, new LinearLayout.LayoutParams(
+                dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout track = new FrameLayout(this);
+        track.setBackground(rounded(cTile(), 0, 999));
+        row.addView(track, new LinearLayout.LayoutParams(
+                0, dp(8), 1));
+        View fill = new View(this);
+        int lighter = blend(color, 0xFFFFFFFF);
+        fill.setBackground(gradient(new int[]{color, lighter}, 999));
+        FrameLayout.LayoutParams fillLp = new FrameLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT);
+        track.addView(fill, fillLp);
+        final float f = Math.max(0f, Math.min(1f, frac));
+        track.post(() -> {
+            int targetW = (int) (track.getWidth() * f);
+            if (reducedMotion() || targetW <= 0) {
+                fillLp.width = targetW;
+                fill.setLayoutParams(fillLp);
+                return;
+            }
+            ValueAnimator a = ValueAnimator.ofInt(0, targetW);
+            a.setStartDelay(animDur(delayMs));
+            a.setDuration(animDur(1000));
+            a.setInterpolator(new DecelerateInterpolator());
+            a.addUpdateListener(an -> {
+                fillLp.width = (Integer) an.getAnimatedValue();
+                fill.setLayoutParams(fillLp);
+            });
+            a.start();
+        });
+        TextView val = text(value, 11, cText(), true);
+        val.setGravity(Gravity.END);
+        row.addView(val, new LinearLayout.LayoutParams(
+                dp(36), ViewGroup.LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    /**
+     * Loading card while probing: 本机 → 出口 → Muse nodes light up in
+     * sequence (one ValueAnimator drives node pulse + scan bar +
+     * skeleton shimmer, cheap on low-end), stage text rotates and the
+     * elapsed timer rolls — never a bare spinner. Animators are added
+     * to {@code bag} so the caller cancels them when the probe ends;
+     * detach also cancels. Static when system animation scale is 0.
+     */
+    private LinearLayout ipLoadingCard(boolean direct,
+                                       List<Animator> bag,
+                                       boolean[] running) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(14));
+        card.setBackground(rounded(cCard(), cBorder(), 18));
+        card.setElevation(dp(2));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.setMargins(0, dp(6), 0, 0);
+        card.setLayoutParams(cardLp);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(chip(t(direct ? "ip_direct_exit" : "ip_proxy_banner"),
+                direct ? 0xFFE8A13A : cAccent(), true));
+        head.addView(text(t(direct ? "ip_direct_note" : "ip_proxy_note"),
+                11, cMuted(), false));
+        card.addView(head);
+
+        LinearLayout chain = new LinearLayout(this);
+        chain.setOrientation(LinearLayout.HORIZONTAL);
+        chain.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams chainLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        chainLp.setMargins(0, dp(12), 0, 0);
+        chain.setLayoutParams(chainLp);
+        LinearLayout n0 = chainNode("⌘", t("ip_this_device"),
+                t("ip_current_device"), cAccent());
+        LinearLayout n1 = chainNode("◎",
+                t(direct ? "ip_direct_exit" : "ip_exit_node"),
+                t("ip_probing_short"), 0xFF2E9E5B);
+        LinearLayout n2 = chainNode("●", "Muse",
+                t("ip_waiting"), cAccent());
+        TextView a0 = chainArrow(t(IpQuality.chainArrowLabelKey(direct)));
+        TextView a1 = chainArrow(t("ip_chain_probe"));
+        chain.addView(n0);
+        chain.addView(a0);
+        chain.addView(n1);
+        chain.addView(a1);
+        chain.addView(n2);
+        card.addView(chain);
+        final View[] badges = {n0.getChildAt(0), n1.getChildAt(0),
+                n2.getChildAt(0)};
+
+        LinearLayout stageRow = new LinearLayout(this);
+        stageRow.setOrientation(LinearLayout.HORIZONTAL);
+        stageRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        stageLp.setMargins(0, dp(12), 0, 0);
+        stageRow.setLayoutParams(stageLp);
+        final String[] stages = direct
+                ? new String[]{t("ip_stage_direct"), t("ip_stage_sources"),
+                        t("ip_stage_claude"), t("ip_stage_score")}
+                : new String[]{t("ip_stage_link"), t("ip_stage_exit"),
+                        t("ip_stage_sources"), t("ip_stage_claude"),
+                        t("ip_stage_score")};
+        TextView stage = text(stages[0], 12, cMuted(), true);
+        stageRow.addView(stage, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView elapsed = text(tf("ip_elapsed", 0.0), 12, cText(), true);
+        stageRow.addView(elapsed);
+        card.addView(stageRow);
+
+        FrameLayout scanTrack = new FrameLayout(this);
+        scanTrack.setBackground(rounded(cTile(), 0, 999));
+        LinearLayout.LayoutParams scanLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        scanLp.setMargins(0, dp(8), 0, 0);
+        scanTrack.setLayoutParams(scanLp);
+        View scanFill = new View(this);
+        scanFill.setBackground(gradient(
+                new int[]{cAccent(), 0xFF2E9E5B}, 999));
+        FrameLayout.LayoutParams scanFillLp =
+                new FrameLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT);
+        scanTrack.addView(scanFill, scanFillLp);
+        scanTrack.post(() -> {
+            scanFillLp.width = (int) (scanTrack.getWidth() * 0.38f);
+            scanFill.setLayoutParams(scanFillLp);
+        });
+        card.addView(scanTrack);
+
+        final View[] skels = new View[3];
+        float[] skelFrac = {1f, 0.78f, 0.56f};
+        for (int i = 0; i < 3; i++) {
+            LinearLayout skRow = new LinearLayout(this);
+            skRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(13));
+            skLp.setMargins(0, dp(9), 0, 0);
+            skRow.setLayoutParams(skLp);
+            View bar = new View(this);
+            bar.setBackground(rounded(cTile(), 0, 7));
+            skRow.addView(bar, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, skelFrac[i]));
+            skRow.addView(new View(this), new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT,
+                    1f - skelFrac[i]));
+            skels[i] = bar;
+            card.addView(skRow);
+        }
+
+        final long t0 = System.currentTimeMillis();
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!running[0] || card.getParent() == null) return;
+            double sec = (System.currentTimeMillis() - t0) / 1000.0;
+            elapsed.setText(tf("ip_elapsed", sec));
+            int si = Math.min(stages.length - 1, (int) (sec / 1.5));
+            stage.setText(stages[si]);
+            handler.postDelayed(tick[0], 120);
+        };
+        handler.postDelayed(tick[0], 120);
+
+        if (!reducedMotion()) {
+            ValueAnimator pulse = ValueAnimator.ofFloat(0f, 1f);
+            pulse.setDuration(animDur(1900));
+            pulse.setRepeatCount(ValueAnimator.INFINITE);
+            pulse.setInterpolator(new android.view.animation
+                    .LinearInterpolator());
+            pulse.addUpdateListener(an -> {
+                float frac = (Float) an.getAnimatedValue();
+                for (int i = 0; i < 3; i++) {
+                    float local = frac * 3f - i;
+                    float k = (local >= 0f && local <= 0.55f)
+                            ? (float) Math.sin(Math.PI * local / 0.55f)
+                            : 0f;
+                    float scale = 1f + 0.17f * k;
+                    badges[i].setScaleX(scale);
+                    badges[i].setScaleY(scale);
+                    badges[i].setAlpha(0.55f + 0.45f * Math.max(k,
+                            i == 0 ? 0.6f : 0f));
+                }
+                float tri = frac < 0.5f ? frac * 2f : (1f - frac) * 2f;
+                int travel = Math.max(0,
+                        scanTrack.getWidth() - scanFillLp.width);
+                scanFill.setTranslationX(travel * tri);
+                for (int i = 0; i < 3; i++) {
+                    skels[i].setAlpha(0.45f + 0.5f * (float) Math.abs(
+                            Math.sin(Math.PI * (frac + i * 0.18f))));
+                }
+            });
+            bag.add(pulse);
+            pulse.start();
+        }
+        card.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View v) {}
+                    @Override public void onViewDetachedFromWindow(View v) {
+                        for (Animator a : bag) a.cancel();
+                    }
+                });
+        fadeUp(card, 0);
+        return card;
     }
 
     private LinearLayout chainNode(String icon, String title, String sub,
@@ -3879,7 +4225,8 @@ public class MainActivity extends Activity {
         return v;
     }
 
-    private void addChipRow(LinearLayout parent, List<TextView> chips) {
+    private void addChipRow(LinearLayout parent, List<TextView> chips,
+                            long baseDelayMs) {
         LinearLayout row = null;
         int used = 0;
         for (TextView c : chips) {
@@ -3896,6 +4243,7 @@ public class MainActivity extends Activity {
                 used = 0;
             }
             row.addView(c);
+            popIn(c, baseDelayMs + chips.indexOf(c) * 75L);
             used += w + 2;
         }
     }
@@ -3919,37 +4267,72 @@ public class MainActivity extends Activity {
         String place = (r.country.isEmpty() ? "?" : r.country)
                 + (r.city.isEmpty() ? "" : " · " + r.city);
         String flag = IpQuality.flagEmoji(r.countryCode);
+        // Mode badge: amber = direct (local egress, unmistakable),
+        // accent = proxy/node exit. Plus flag + place headline.
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(chip(p.direct
+                        ? "⌘ " + t("ip_direct_banner")
+                        : "⇢ " + t("ip_proxy_banner"),
+                p.direct ? 0xFFE8A13A : cAccent(), true));
+        TextView placeHead = text((flag.isEmpty() ? "" : flag + " ")
+                + place, 15, cText(), true);
+        head.addView(placeHead);
+        LinearLayout.LayoutParams headLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        headLp.setMargins(0, 0, 0, dp(10));
+        head.setLayoutParams(headLp);
+        card.addView(head);
+        popIn(head, 0);
         LinearLayout chain = new LinearLayout(this);
         chain.setOrientation(LinearLayout.HORIZONTAL);
         chain.setGravity(Gravity.TOP);
-        chain.addView(chainNode("⌘", en ? "This device" : "本机",
-                en ? "current device" : "当前设备", cAccent()));
-        chain.addView(chainArrow(en ? "proxy" : "代理落地"));
-        chain.addView(chainNode(flag.isEmpty() ? "◎" : flag,
-                en ? "Exit node" : "落地节点", place, 0xFF2E9E5B));
-        chain.addView(chainArrow(en ? "probe" : "探测"));
-        chain.addView(chainNode("●", "Muse",
+        LinearLayout node0 = chainNode("⌘", t("ip_this_device"),
+                t("ip_current_device"), cAccent());
+        TextView arrow0 = chainArrow(
+                t(IpQuality.chainArrowLabelKey(p.direct)));
+        LinearLayout node1 = chainNode(flag.isEmpty() ? "◎" : flag,
+                t(IpQuality.exitNodeLabelKey(p.direct)), place, 0xFF2E9E5B);
+        TextView arrow1 = chainArrow(t("ip_chain_probe"));
+        LinearLayout node2 = chainNode("●", "Muse",
                 p.museMillis >= 0 ? p.museMillis + "ms"
-                        : (en ? "unreachable" : "未连通"),
-                p.museMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D));
+                        : t("ip_unreachable"),
+                p.museMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D);
+        chain.addView(node0);
+        chain.addView(arrow0);
+        chain.addView(node1);
+        chain.addView(arrow1);
+        chain.addView(node2);
         card.addView(chain);
+        popIn(node0, 60);
+        fadeUp(arrow0, 170);
+        popIn(node1, 220);
+        fadeUp(arrow1, 330);
+        popIn(node2, 380);
+        if (p.museMillis >= 0) {
+            countUp((TextView) node2.getChildAt(2),
+                    p.museMillis, "ms", 520);
+        }
 
         TextView status = text(p.museMillis >= 0
-                ? (en ? "✓ Connected to Muse via exit node · "
-                        + p.museMillis + "ms"
-                      : "✓ 已通过落地节点连通 Muse · 延迟 "
-                        + p.museMillis + "ms")
-                : (en ? "✗ Muse unreachable via this proxy: " + p.museError
-                      : "✗ 经此代理未连通 Muse：" + p.museError),
+                ? tf(IpQuality.statusLabelKey(p.direct, true), p.museMillis)
+                : tf(IpQuality.statusLabelKey(p.direct, false), p.museError),
                 13, p.museMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D, true);
         status.setPadding(0, dp(10), 0, 0);
         card.addView(status);
-        card.addView(text((en ? "Final exit: " : "最终出口：")
-                + (flag.isEmpty() ? "" : flag + " ") + place + " · " + r.ip
+        fadeUp(status, 430);
+        TextView finalExit = text(tf(p.direct
+                        ? "ip_final_exit_direct" : "ip_final_exit_proxy",
+                        (flag.isEmpty() ? "" : flag + " ") + place
+                                + " · " + r.ip)
                 + (r.ipMismatch
                     ? (en ? " (sources saw different exits!)"
-                          : "（多源出口不一致，节点可能轮换/分流）") : ""),
-                12, cText(), false));
+                          : "（多源出口不一致，出口可能轮换/分流）") : ""),
+                12, cText(), false);
+        card.addView(finalExit);
+        fadeUp(finalExit, 500);
 
         // ---- quality inner card: score ring + chips ----
         LinearLayout quality = new LinearLayout(this);
@@ -3962,24 +4345,24 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         qLp.setMargins(0, dp(10), 0, 0);
         quality.setLayoutParams(qLp);
+        fadeUp(quality, 320);
 
         FrameLayout ringBox = new FrameLayout(this);
-        View ring = new View(this);
-        GradientDrawable ringBg = new GradientDrawable();
-        ringBg.setShape(GradientDrawable.OVAL);
-        ringBg.setColor(cCard());
-        ringBg.setStroke(dp(6), scoreColor(r.score));
-        ring.setBackground(ringBg);
+        ScoreRingView ring = new ScoreRingView(scoreColor(r.score));
         ringBox.addView(ring, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        ring.animateTo(r.score < 0 ? 0f : r.score * 3.6f, 380);
         TextView scoreText = text(r.score < 0 ? "?" : String.valueOf(r.score)
                 + "\n/100", r.score < 0 ? 20 : 17, cText(), true);
+        if (r.score >= 0) {
+            countUp(scoreText, r.score, "\n/100", 380);
+        }
         scoreText.setGravity(Gravity.CENTER);
         ringBox.addView(scoreText, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        quality.addView(ringBox, new LinearLayout.LayoutParams(dp(76), dp(76)));
+        quality.addView(ringBox, new LinearLayout.LayoutParams(dp(84), dp(84)));
 
         LinearLayout qCol = new LinearLayout(this);
         qCol.setOrientation(LinearLayout.VERTICAL);
@@ -3996,16 +4379,49 @@ public class MainActivity extends Activity {
                             ? (en ? "Broadcast IP" : "广播 IP")
                             : (en ? "Native ?" : "原生未知"),
                 cAccent(), false));
-        chips1.add(chip(r.ippureFraudScore != null
-                        ? "IPPure " + (en ? "risk " : "系数 ")
-                            + r.ippureFraudScore
-                        : (en ? "IPPure n/a" : "IPPure 暂不可用"),
-                r.ippureFraudScore != null
-                        && r.ippureFraudScore <= 25 ? 0xFF2E9E5B
-                        : r.ippureFraudScore != null
-                            && r.ippureFraudScore >= 60 ? 0xFFE5484D
-                            : 0xFFF5A623, false));
-        addChipRow(qCol, chips1);
+        addChipRow(qCol, chips1, 480);
+        // Purity / risk meters (animated fill; unknown = empty + 未知)
+        qCol.addView(meterRow(t("ip_purity_bar"),
+                r.score < 0 ? 0f : r.score / 100f, scoreColor(r.score),
+                r.score < 0 ? t("ip_unknown") : String.valueOf(r.score),
+                520));
+        qCol.addView(meterRow(t("ip_risk_bar"),
+                r.risk < 0 ? 0f : r.risk / 100f,
+                r.risk < 0 ? cMuted()
+                        : r.risk <= 25 ? 0xFF2E9E5B
+                        : r.risk >= 60 ? 0xFFE5484D : 0xFFF5A623,
+                r.risk < 0 ? t("ip_unknown") : String.valueOf(r.risk),
+                600));
+        // IPPure coefficient, prominent; unavailable shown as-is
+        LinearLayout ippureRow = new LinearLayout(this);
+        ippureRow.setOrientation(LinearLayout.HORIZONTAL);
+        ippureRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ipLp.setMargins(0, dp(7), 0, 0);
+        ippureRow.setLayoutParams(ipLp);
+        ippureRow.addView(text(en ? "IPPure risk" : "IPPure 系数",
+                12, cMuted(), true));
+        if (r.ippureFraudScore != null) {
+            int fc = r.ippureFraudScore <= 25 ? 0xFF2E9E5B
+                    : r.ippureFraudScore >= 60 ? 0xFFE5484D : 0xFFF5A623;
+            TextView big = text(String.valueOf(r.ippureFraudScore),
+                    27, fc, true);
+            big.setPadding(dp(9), 0, dp(7), 0);
+            ippureRow.addView(big);
+            countUp(big, r.ippureFraudScore, "", 620);
+            ippureRow.addView(text(t("ip_ippure_hint"),
+                    11, cMuted(), false));
+        } else {
+            TextView na = text(en ? "n/a" : "暂不可用", 18, cMuted(), true);
+            na.setPadding(dp(9), 0, dp(7), 0);
+            ippureRow.addView(na);
+            ippureRow.addView(text(t("ip_ippure_na_hint"),
+                    11, cMuted(), false));
+        }
+        qCol.addView(ippureRow);
+        fadeUp(ippureRow, 620);
         qCol.addView(text(r.ip + (r.asn.isEmpty() ? "" : "  " + r.asn)
                 + (r.isp.isEmpty() ? "" : " · " + r.isp), 11, cMuted(), false));
         qCol.addView(text((en ? "Sources " : "数据源 ")
@@ -4037,10 +4453,11 @@ public class MainActivity extends Activity {
                     r.risk <= 25 ? 0xFF2E9E5B
                             : r.risk >= 60 ? 0xFFE5484D : 0xFFF5A623, false));
         }
-        addChipRow(qCol, chips2);
+        addChipRow(qCol, chips2, 760);
         quality.addView(qCol);
         card.addView(quality);
 
+        fadeUp(card, 0);
         if (!r.deductions.isEmpty()) {
             card.addView(tipText((en ? "Score basis: " : "评分依据：")
                     + String.join(en ? "; " : "；", r.deductions)));
@@ -4056,13 +4473,15 @@ public class MainActivity extends Activity {
         String curLang = cur != null && cur.length > 1 ? cur[1].trim() : "";
         if (preset >= 0) {
             String[] rp = Env.REGION_PRESETS[preset];
-            boolean match = rp[4].equals(curTz) && rp[2].equals(curLang);
+            boolean match = IpQuality.regionPresetMatches(
+                    preset, curTz, curLang);
             if (match) {
                 TextView ok = text(en()
                         ? "✓ Timezone/language match the exit region"
                         : "✓ 时区语言与出口地区一致", 12, 0xFF2E9E5B, true);
                 ok.setPadding(0, dp(8), 0, 0);
                 card.addView(ok);
+                fadeUp(ok, 900);
             } else {
                 TextView warn = text((en
                         ? "⚠ Exit is " + place + " but timezone/language are "
@@ -4071,9 +4490,28 @@ public class MainActivity extends Activity {
                         : "⚠ 出口在" + place + "，但时区语言是 "
                             + (curTz.isEmpty() ? "（未选/随机）" : curTz) + " / "
                             + (curLang.isEmpty() ? "（未选/随机）" : curLang)),
-                        12, 0xFFF5A623, true);
-                warn.setPadding(0, dp(8), 0, 0);
+                        12, night() ? 0xFFF2C14E : 0xFF7A5200, true);
+                warn.setPadding(dp(12), dp(10), dp(12), dp(10));
+                warn.setBackground(rounded(
+                        night() ? 0xFF332B10 : 0xFFFFF0C4,
+                        0xFFE8A13A, 12));
+                LinearLayout.LayoutParams warnLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                warnLp.setMargins(0, dp(10), 0, 0);
+                warn.setLayoutParams(warnLp);
                 card.addView(warn);
+                fadeUp(warn, 900);
+                if (!reducedMotion()) {
+                    ValueAnimator shake = ValueAnimator.ofFloat(
+                            -dp(8), dp(4), 0f);
+                    shake.setStartDelay(animDur(1050));
+                    shake.setDuration(animDur(380));
+                    shake.addUpdateListener(a -> warn.setTranslationX(
+                            (Float) a.getAnimatedValue()));
+                    shake.start();
+                }
                 Button apply = btn(en
                         ? "Apply region preset: " + rp[1]
                         : "一键套用地区预设：" + rp[1], v -> {
@@ -4087,6 +4525,7 @@ public class MainActivity extends Activity {
                 aLp.setMargins(0, dp(6), 0, 0);
                 apply.setLayoutParams(aLp);
                 card.addView(apply);
+                fadeUp(apply, 1020);
             }
         }
         return card;

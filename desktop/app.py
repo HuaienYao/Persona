@@ -1709,7 +1709,8 @@ CHECK_URLS = {
 }
 
 
-def launch_command(store, profile, browser_path=None, url=None, local_socks_port=None):
+def launch_command(store, profile, browser_path=None, url=None, local_socks_port=None,
+                   debug_port=None):
     browser = find_browser(browser_path)
     if not browser:
         raise ValueError(
@@ -1742,6 +1743,10 @@ def launch_command(store, profile, browser_path=None, url=None, local_socks_port
     elif proxy:
         scheme = "socks5" if proxy["scheme"].startswith("socks") else "http"
         args.append(f"--proxy-server={scheme}://{proxy['host']}:{proxy['port']}")
+    if debug_port:
+        # CDP 本地调试端口（额度自动获取/审批检测/广播填充用，只绑本机）
+        args.append(f"--remote-debugging-port={debug_port}")
+        args.append("--remote-debugging-address=127.0.0.1")
     target = (url or profile.get("start_url") or profile.get("home_url")
               or "about:blank")
     args.append(target)
@@ -1779,7 +1784,7 @@ def outbound_for_profile(profile):
     return nodeparse.parse_link(proxy_to_text(proxy))
 
 
-def launch(store, profile, browser_path=None, url=None):
+def launch(store, profile, browser_path=None, url=None, debug_port=None):
     core = None
     local_port = None
     if needs_singbox(profile):
@@ -1797,7 +1802,8 @@ def launch(store, profile, browser_path=None, url=None):
         _live_cores.append(core)
     try:
         args, env = launch_command(store, profile, browser_path, url,
-                                   local_socks_port=local_port)
+                                   local_socks_port=local_port,
+                                   debug_port=debug_port)
     except Exception:
         if core:
             core.stop()
@@ -1920,6 +1926,8 @@ def cli(argv):
         description=f"千面 Persona（电脑版 v{APP_VERSION}）")
     parser.add_argument("--data-dir", help="数据目录，默认 ./data")
     parser.add_argument("--browser-path", help="Chrome/Edge 的可执行文件路径")
+    parser.add_argument("--tk", action="store_true",
+                        help="使用旧版 Tk 界面（默认新版卡片式 Web UI）")
     sub = parser.add_subparsers(dest="cmd")
     sub.add_parser("list", help="列出所有环境")
     c = sub.add_parser("create", help="新建环境")
@@ -2037,6 +2045,8 @@ def cli(argv):
     args = parser.parse_args(argv)
 
     if not args.cmd:
+        if args.tk:
+            return run_gui_tk(args.data_dir, args.browser_path)
         return run_gui(args.data_dir, args.browser_path)
 
     store = Store(args.data_dir)
@@ -2390,6 +2400,17 @@ def cli(argv):
 # 图形界面（Tkinter，标准库自带）
 # ---------------------------------------------------------------------------
 def run_gui(data_root=None, browser_path=None):
+    """默认新版 Web UI（卡片式，与手机版同审美）；失败回退 Tk 旧界面。"""
+    try:
+        import webui
+        return webui.run_web_gui(sys.modules[__name__], data_root,
+                                 browser_path)
+    except Exception as e:
+        print(f"Web UI 启动失败（{e}），回退旧界面。", file=sys.stderr)
+        return run_gui_tk(data_root, browser_path)
+
+
+def run_gui_tk(data_root=None, browser_path=None):
     try:
         import tkinter as tk
         from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -2680,23 +2701,28 @@ def run_gui(data_root=None, browser_path=None):
     pool_combo.bind("<<ComboboxSelected>>", on_pool_choice)
     refresh_pool_choices()
 
-    # ---- 测速查 IP（经代理/节点，绝不直连；线程跑，回调回主线程） ----
+    # ---- 测速查 IP（留空直连测本机出口；填代理只走代理，失败不回退直连） ----
     def start_ip_check(text, set_result, set_busy):
-        """text 为代理/节点文本。set_result(text, suggested_region|None)，
-        set_busy(bool)。空链接/解析错误立即报错，不发任何请求。"""
+        """text 为代理/节点文本，空 = 直连（本机出口）。
+        set_result(text, suggested_region|None)，set_busy(bool)。
+        解析错误立即报错，不发任何请求。代理池测速传节点 link（非空）。"""
         try:
-            ipquality.parse_proxy_link(text)
+            target = ipquality.parse_proxy_link(text)
         except ValueError as e:
             set_result(f"⚠ {e}", None)
             return
+        direct = target["kind"] == "direct"
         set_busy(True)
-        set_result("正在测速查 IP（经代理/节点连接数据源，约几秒）…", None)
+        set_result("正在直连测速查 IP（本机出口连接数据源，约几秒）…"
+                   if direct else
+                   "正在测速查 IP（经代理/节点连接数据源，约几秒）…", None)
 
         def work():
             try:
                 result = ipquality.probe(text, timeout=10)
-            except Exception as e:  # 含 core 缺失/全部源失败，明确报错不直连
-                root.after(0, finish, f"测速失败：{e}", None)
+            except Exception as e:  # 文案已区分直连/代理，代理失败不回退直连
+                label = "直连测速失败" if direct else "测速失败"
+                root.after(0, finish, f"{label}：{e}", None)
                 return
             check = ipquality.check_consistency(
                 result["merged"], tz_var.get().strip(),

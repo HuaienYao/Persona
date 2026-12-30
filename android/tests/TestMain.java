@@ -1370,6 +1370,136 @@ public class TestMain {
         eq("chunked status", hc.status, 429);
         eq("chunked body", hc.body, "hello");
 
+        // ---- direct probe: mode decision (empty proxy = local egress) ----
+        eq("mode none+allow direct",
+                IpQuality.probeMode("none", true), IpQuality.MODE_DIRECT);
+        eq("mode empty+allow direct",
+                IpQuality.probeMode("", true), IpQuality.MODE_DIRECT);
+        eq("mode null+allow direct",
+                IpQuality.probeMode(null, true), IpQuality.MODE_DIRECT);
+        eq("mode none pool stays invalid",
+                IpQuality.probeMode("none", false), IpQuality.MODE_INVALID);
+        for (String t : new String[]{"http", "https", "socks5", "node",
+                "singbox-json"}) {
+            // A filled proxy/node is always proxy mode: no direct fallback,
+            // whether or not the form would allow direct when empty.
+            eq("mode " + t + " proxy (allow)",
+                    IpQuality.probeMode(t, true), IpQuality.MODE_PROXY);
+            eq("mode " + t + " proxy (pool)",
+                    IpQuality.probeMode(t, false), IpQuality.MODE_PROXY);
+        }
+        eq("mode unknown invalid",
+                IpQuality.probeMode("wat", true), IpQuality.MODE_INVALID);
+        check("endpoint direct flag", IpQuality.Endpoint.direct().direct
+                && IpQuality.Endpoint.direct().port == 0);
+        check("endpoint proxy not direct",
+                !new IpQuality.Endpoint(true, 2080).direct);
+        // direct labelling / chain wording, zh + en
+        eq("direct exit label key", IpQuality.exitNodeLabelKey(true),
+                "ip_direct_exit");
+        eq("proxy exit label key", IpQuality.exitNodeLabelKey(false),
+                "ip_exit_node");
+        eq("direct chain arrow key", IpQuality.chainArrowLabelKey(true),
+                "ip_chain_direct");
+        eq("proxy chain arrow key", IpQuality.chainArrowLabelKey(false),
+                "ip_chain_proxy");
+        eq("direct status ok key", IpQuality.statusLabelKey(true, true),
+                "ip_status_direct_ok");
+        eq("direct status fail key", IpQuality.statusLabelKey(true, false),
+                "ip_status_direct_fail");
+        eq("direct exit zh", Strings.t("zh", "ip_direct_exit"),
+                "直连（本机出口）");
+        check("direct exit en", Strings.t("en", "ip_direct_exit")
+                .contains("Direct"));
+        check("direct banner zh", Strings.t("zh", "ip_direct_banner")
+                .contains("直连（本机出口）"));
+        check("direct banner en", Strings.t("en", "ip_direct_banner")
+                .contains("no proxy"));
+        eq("chain direct zh", Strings.t("zh", "ip_chain_direct"), "直连");
+        eq("chain proxy zh", Strings.t("zh", "ip_chain_proxy"), "代理落地");
+        check("direct status format zh",
+                Strings.tf("zh", "ip_status_direct_ok", 123).contains("123ms")
+                && Strings.tf("zh", "ip_status_direct_ok", 123)
+                        .contains("直连"));
+        check("direct status format en",
+                Strings.tf("en", "ip_status_direct_ok", 123)
+                        .contains("directly"));
+        check("direct tip no-fallback zh",
+                Strings.t("zh", "ip_test_tip_direct").contains("绝不回退直连"));
+        check("direct tip no-fallback en",
+                Strings.t("en", "ip_test_tip_direct")
+                        .contains("never falls back"));
+        check("proxy tip unchanged zh",
+                Strings.t("zh", "ip_test_tip_proxy").contains("绝不直连"));
+        // region reminder reuse on the direct path: exit region vs form
+        int hkPreset = IpQuality.regionPresetFor("HK", "Asia/Hong_Kong");
+        eq("preset HK", hkPreset, 5);
+        check("region match hk form", IpQuality.regionPresetMatches(
+                hkPreset, "Asia/Hong_Kong", "zh-HK"));
+        check("region mismatch jp form vs hk exit",
+                !IpQuality.regionPresetMatches(
+                        hkPreset, "Asia/Tokyo", "ja-JP"));
+        check("region blank form no match",
+                !IpQuality.regionPresetMatches(hkPreset, "", ""));
+        check("region null form no match",
+                !IpQuality.regionPresetMatches(hkPreset, null, null));
+        check("region no preset no match",
+                !IpQuality.regionPresetMatches(-1, "Asia/Tokyo", "ja-JP"));
+        eq("preset MO none (no reminder)",
+                IpQuality.regionPresetFor("MO", "Asia/Macau"), -1);
+        // direct socket path: origin-form request straight to the target,
+        // and a dead proxy endpoint throws instead of falling back.
+        try {
+            ServerSocket srv = new ServerSocket(0, 1,
+                    InetAddress.getByName("127.0.0.1"));
+            String[] seenReq = {""};
+            Thread th = new Thread(() -> {
+                try (Socket c = srv.accept()) {
+                    BufferedReader br = new BufferedReader(
+                            new InputStreamReader(c.getInputStream(),
+                                    StandardCharsets.US_ASCII));
+                    seenReq[0] = br.readLine();
+                    String line;
+                    while ((line = br.readLine()) != null
+                            && !line.isEmpty()) { /* drain head */ }
+                    c.getOutputStream().write(("HTTP/1.1 200 OK\r\n"
+                            + "Content-Length: 7\r\n\r\n{\"a\":1}")
+                            .getBytes(StandardCharsets.US_ASCII));
+                } catch (Exception ignored) {
+                }
+            });
+            th.setDaemon(true);
+            th.start();
+            IpQuality.HttpResult hd = IpQuality.get(
+                    IpQuality.Endpoint.direct(), "127.0.0.1",
+                    srv.getLocalPort(), false, "/json/", 5000);
+            th.join(5000);
+            srv.close();
+            if (seenReq[0].isEmpty()) {
+                // Sandbox intercepts even loopback TCP (see LocalProxy
+                // test): the server never saw the request.
+                System.out.println("  (direct socket test skipped: "
+                        + "loopback TCP intercepted in this sandbox)");
+                throw new SocketException("loopback intercepted");
+            }
+            eq("direct get status", hd.status, 200);
+            eq("direct get body", hd.body, "{\"a\":1}");
+            eq("direct request origin-form", seenReq[0],
+                    "GET /json/ HTTP/1.1");
+            boolean threwDirect = false;
+            try {
+                // nothing listening on this local proxy port
+                IpQuality.get(new IpQuality.Endpoint(false, 1),
+                        "127.0.0.1", 80, false, "/", 2000);
+            } catch (Exception e) {
+                threwDirect = true;
+            }
+            check("dead proxy throws, no direct fallback", threwDirect);
+        } catch (SocketException e) {
+            System.out.println("  (direct socket test skipped: "
+                    + e.getMessage() + ")");
+        }
+
         // ---- proxy pool: plain + base64 subscription parsing ----
         String plain = "vless://11111111-2222-3333-4444-555555555555@a.example.com:443?security=tls#%F0%9F%87%AF%F0%9F%87%B5%20%E4%B8%9C%E4%BA%AC%2001\n"
                 + "trojan://pass@b.example.com:443#US%20Los%20Angeles\n"

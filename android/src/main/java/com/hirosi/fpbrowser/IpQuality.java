@@ -20,12 +20,18 @@ import javax.net.ssl.SSLSocketFactory;
 /**
  * Exit-IP quality probe for the new/edit account sheets ("测速查 IP").
  *
- * The probe NEVER connects directly: callers hand in a local proxy endpoint
- * (127.0.0.1:port, HTTP CONNECT or SOCKS5) that already forwards through
- * the account's upstream proxy/node, and every request below goes through
- * it with the target hostname in the CONNECT/SOCKS handshake, so DNS is
- * resolved at the exit, not on this device. If the proxy fails, the probe
- * fails — there is no direct fallback that would leak the real IP.
+ * Two explicit modes, chosen by the caller from the form state:
+ *   - Proxy mode: callers hand in a local proxy endpoint (127.0.0.1:port,
+ *     HTTP CONNECT or SOCKS5) that already forwards through the account's
+ *     upstream proxy/node, and every request below goes through it with
+ *     the target hostname in the CONNECT/SOCKS handshake, so DNS is
+ *     resolved at the exit, not on this device. If the proxy fails, the
+ *     probe fails — there is NO direct fallback that would leak the
+ *     real IP.
+ *   - Direct mode (Endpoint.direct(), only when the account form has no
+ *     proxy/node at all): requests go straight from this device, so the
+ *     result measures the local egress itself and is labelled as such.
+ *     A filled-in proxy/node never silently degrades to this mode.
  *
  * Data sources (all keyless public APIs, one request each per probe,
  * no retries — rate limits are respected, failures degrade gracefully):
@@ -333,14 +339,84 @@ public final class IpQuality {
         }
     }
 
+    /**
+     * Whether the form's timezone/language already match a region preset
+     * (the "exit region vs form" reminder in the result card; shared by
+     * the proxy and direct paths). Null/blank form values never match.
+     */
+    public static boolean regionPresetMatches(int preset, String timezone,
+                                              String language) {
+        if (preset < 0 || preset >= Env.REGION_PRESETS.length) return false;
+        String[] rp = Env.REGION_PRESETS[preset];
+        return rp[4].equals(timezone == null ? "" : timezone.trim())
+                && rp[2].equals(language == null ? "" : language.trim());
+    }
+
     // ------------------------------------------------------------ probing
-    /** Local proxy endpoint the probe must go through. */
+    /** Probe path chosen from the account form's proxy state. */
+    public static final int MODE_DIRECT = 0;   // no proxy: local egress
+    public static final int MODE_PROXY = 1;    // via proxy/node only
+    public static final int MODE_INVALID = 2;  // nothing valid to test
+
+    /**
+     * Decide direct vs proxy probing. Direct is allowed only when the
+     * caller says so (new/edit account forms) AND no proxy/node is set
+     * (proxyType "none"/empty). Any filled proxy/node stays MODE_PROXY,
+     * so a proxy failure can never fall back to direct; the proxy-pool
+     * node test passes allowDirect=false and is unchanged.
+     */
+    public static int probeMode(String proxyType, boolean allowDirect) {
+        String t = proxyType == null ? "" : proxyType.trim();
+        if (t.isEmpty() || "none".equals(t)) {
+            return allowDirect ? MODE_DIRECT : MODE_INVALID;
+        }
+        switch (t) {
+            case "http":
+            case "https":
+            case "socks5":
+            case "node":
+            case "singbox-json":
+                return MODE_PROXY;
+            default:
+                return MODE_INVALID;
+        }
+    }
+
+    /** Strings key labelling the exit node in the result-card chain. */
+    public static String exitNodeLabelKey(boolean direct) {
+        return direct ? "ip_direct_exit" : "ip_exit_node";
+    }
+
+    /** Strings key for the first chain arrow (device -> exit). */
+    public static String chainArrowLabelKey(boolean direct) {
+        return direct ? "ip_chain_direct" : "ip_chain_proxy";
+    }
+
+    /** Strings key for the Muse reachability status line. */
+    public static String statusLabelKey(boolean direct, boolean ok) {
+        if (direct) return ok ? "ip_status_direct_ok" : "ip_status_direct_fail";
+        return ok ? "ip_status_proxy_ok" : "ip_status_proxy_fail";
+    }
+
+    /**
+     * Where probe requests go: a local proxy endpoint (127.0.0.1:port),
+     * or — only via direct() — straight from this device.
+     */
     public static class Endpoint {
         public final boolean socks;   // true=SOCKS5, false=HTTP CONNECT
-        public final int port;
+        public final int port;        // local forwarder port (proxy mode)
+        public final boolean direct;  // true = no proxy, local egress
         public Endpoint(boolean socks, int port) {
+            this(socks, port, false);
+        }
+        public Endpoint(boolean socks, int port, boolean direct) {
             this.socks = socks;
             this.port = port;
+            this.direct = direct;
+        }
+        /** Direct endpoint: measure this device's own egress. */
+        public static Endpoint direct() {
+            return new Endpoint(false, 0, true);
         }
     }
 
@@ -361,9 +437,11 @@ public final class IpQuality {
     }
 
     /**
-     * One HTTP(S) GET through the local proxy endpoint. Hostname goes into
-     * the CONNECT/SOCKS handshake (remote DNS); TLS SNI/cert check use the
-     * real hostname. Throws on any failure — never falls back to direct.
+     * One HTTP(S) GET via the endpoint. Proxy mode: hostname goes into
+     * the CONNECT/SOCKS handshake (remote DNS) and any failure throws —
+     * never falls back to direct. Direct mode: plain connection from
+     * this device (local DNS), measuring the local egress. TLS SNI/cert
+     * check use the real hostname in both modes.
      */
     public static HttpResult get(Endpoint ep, String host, int port,
                                  boolean tls, String path, int timeoutMs)
@@ -371,10 +449,14 @@ public final class IpQuality {
         long t0 = System.currentTimeMillis();
         Socket sock = new Socket();
         try {
-            sock.connect(new InetSocketAddress("127.0.0.1", ep.port), timeoutMs);
+            sock.connect(ep.direct
+                    ? new InetSocketAddress(host, port)
+                    : new InetSocketAddress("127.0.0.1", ep.port), timeoutMs);
             sock.setSoTimeout(timeoutMs);
             sock.setTcpNoDelay(true);
-            if (ep.socks) {
+            if (ep.direct) {
+                // No handshake: already connected to the target itself.
+            } else if (ep.socks) {
                 socks5Connect(sock, host, port);
             } else if (tls) {
                 OutputStream out = sock.getOutputStream();
@@ -399,7 +481,7 @@ public final class IpQuality {
                 io = ssl;
             }
             OutputStream out = io.getOutputStream();
-            out.write(buildRequest(host, path, !ep.socks && !tls)
+            out.write(buildRequest(host, path, !ep.direct && !ep.socks && !tls)
                     .getBytes(StandardCharsets.US_ASCII));
             out.flush();
             HttpResult r = readResponse(new BufferedInputStream(io.getInputStream()));
@@ -528,18 +610,21 @@ public final class IpQuality {
     /** Full probe outcome: merged quality + Muse latency. */
     public static class Probe {
         public Result result;
-        public long museMillis = -1;      // -1 = Muse unreachable via proxy
+        public boolean direct;            // true = local egress, no proxy
+        public long museMillis = -1;      // -1 = Muse unreachable
         public String museError = "";
         public final List<String> sourceErrors = new ArrayList<>();
     }
 
     /**
-     * Run the probe through ep: IPPure + ip-api + ipwho.is + ipapi.co
-     * (one request each, failures recorded and degraded), then a Muse
-     * latency check. Throws only when every source failed (proxy broken).
+     * Run the probe via ep (proxy endpoint or Endpoint.direct()):
+     * IPPure + ip-api + ipwho.is + ipapi.co (one request each, failures
+     * recorded and degraded), then a Muse latency check over the same
+     * path. Throws only when every source failed.
      */
     public static Probe probe(Endpoint ep, int timeoutMs) throws Exception {
         Probe p = new Probe();
+        p.direct = ep.direct;
         List<Info> infos = new ArrayList<>();
         int tried = 0;
         // IPPure first: its coefficient/type are the headline numbers.
@@ -582,7 +667,9 @@ public final class IpQuality {
         }
         p.result = merge(infos, tried);
         if (p.result.ip.isEmpty()) {
-            throw new IOException("代理出口无响应（全部数据源失败）："
+            throw new IOException((p.direct
+                    ? "直连出口无响应（全部数据源失败）："
+                    : "代理出口无响应（全部数据源失败）：")
                     + String.join("；", p.sourceErrors));
         }
         try {

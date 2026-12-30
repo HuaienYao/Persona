@@ -1,8 +1,9 @@
 """
-测速查 IP（v0.5.3）：经用户填的代理/节点查出口 IP 质量，绝不直连。
-
-- 空链接直接报错（先填代理/节点），失败不回退直连、不重试：
-  每个数据源只发一次请求，失败就降级用其余数据源。
+测速查 IP（v0.5.3）：查出口 IP 质量。代理/节点留空 = 直连测本机出口
+（用户在新建/编辑账号里显式点「测速查 IP」才发请求，质量卡明确
+标注「直连（本机出口）」）；填了代理/节点则只走代理/节点，
+失败绝不回退直连、不重试：每个数据源只发一次请求，
+失败就降级用其余数据源。
 - http/https/socks5 代理：socket CONNECT / SOCKS5 握手，目标域名进
   握手（远端 DNS，本机不解析目标域名），https 目标再 ssl wrap。
 - 节点链接（vless/vmess/.../sing-box JSON）：经 singboxcore 临时启动
@@ -17,6 +18,7 @@ app.py 只做 UI 线程接入。
 """
 import base64
 import json
+import os
 import re
 import socket
 import ssl
@@ -59,12 +61,12 @@ _PROXY_SCHEMES = ("http", "https", "socks5", "socks")
 def parse_proxy_link(text):
     """把表单里填的代理/节点文本解析成探测目标。
 
-    返回 {"kind": "proxy", scheme/host/port/username/password}
-    或 {"kind": "node", "link": ...}（含 sing-box JSON）。
-    空文本报错——测速绝不直连。"""
+    返回 {"kind": "direct"}（空文本 = 直连，测本机出口）、
+    {"kind": "proxy", scheme/host/port/username/password}
+    或 {"kind": "node", "link": ...}（含 sing-box JSON）。"""
     text = (text or "").strip()
     if not text:
-        raise ValueError("先填代理或节点链接再测速查 IP（不会用本机 IP 直连检测）")
+        return {"kind": "direct"}
     if text.startswith("{") or nodeparse.is_node_link(text):
         # 先验证能解析，错了当场报错
         if text.startswith("{"):
@@ -438,11 +440,23 @@ def format_report(result):
     q = result["quality"]
     flags = m["flags"]
     place = "·".join(x for x in (m["country"], m["city"]) if x) or "未知地区"
-    lines = [
-        f"链路: 本机 → 落地节点 {flag_emoji(m['country_code'])} {place} "
-        f"{m['ip'] or '未知IP'} → Muse 延迟 {_fmt_ms(result.get('claude_ms'))}",
-        f"最终出口: {m['ip'] or '未知'}（{place}）",
-    ]
+    if result.get("mode") == "direct" or result.get("direct"):
+        lines = [
+            "模式: 直连（本机出口）",
+            f"链路: 本机 → 目标（直连出口 {flag_emoji(m['country_code'])} "
+            f"{place} {m['ip'] or '未知IP'}）→ Muse 延迟 "
+            f"{_fmt_ms(result.get('claude_ms'))}",
+            f"最终出口: {m['ip'] or '未知'}（{place}，直连（本机出口））",
+        ]
+        if result.get("system_proxy"):
+            lines.append("注: 本机设有系统代理，直连请求经系统代理发出"
+                         "（与直连启动浏览器的实际出口一致）")
+    else:
+        lines = [
+            f"链路: 本机 → 落地节点 {flag_emoji(m['country_code'])} {place} "
+            f"{m['ip'] or '未知IP'} → Muse 延迟 {_fmt_ms(result.get('claude_ms'))}",
+            f"最终出口: {m['ip'] or '未知'}（{place}）",
+        ]
     if q["score"] is None:
         lines.append("纯净度评分: 未知（数据源未返回代理/VPN/机房等标记，不编造分数）")
         lines.append("风险评估: 未知")
@@ -470,8 +484,10 @@ def format_report(result):
     if q["cap"] is not None and q["score"] is not None:
         lines.append(f"评分封顶: IPPure 系数封顶 {q['cap']}（100-系数+10）")
     if m.get("ip_mismatch"):
+        why = ("本机直连出口不稳定或有多出口" if result.get("mode") == "direct"
+               else "可能是代理池轮换出口")
         lines.append(f"注意: 各数据源出口 IP 不一致（{', '.join(sorted(set(m['ips'])))}），"
-                     "可能是代理池轮换出口")
+                     f"{why}")
     return "\n".join(lines)
 
 
@@ -553,10 +569,75 @@ def connect_via_proxy(proxy, target_host, target_port, timeout=DEFAULT_TIMEOUT):
     return sock
 
 
+def _no_proxy_match(host, environ):
+    raw = environ.get("NO_PROXY") or environ.get("no_proxy") or ""
+    host = (host or "").lower()
+    for item in raw.split(","):
+        item = item.strip().lower()
+        if not item:
+            continue
+        if item == "*":
+            return True
+        item = item.split(":")[0].lstrip(".")
+        if host == item or host.endswith("." + item):
+            return True
+    return False
+
+
+def system_proxy_for(host, scheme="https", environ=None):
+    """直连时尊重系统代理环境变量（HTTP(S)_PROXY/ALL_PROXY/NO_PROXY），
+    与直连启动的浏览器走系统代理一致；无配置/命中 NO_PROXY 返回 None。
+    返回 parse_proxy_link 的 proxy dict（不记录、不回显凭据）。"""
+    environ = os.environ if environ is None else environ
+    if _no_proxy_match(host, environ):
+        return None
+    keys = (["HTTPS_PROXY", "https_proxy"] if scheme == "https"
+            else ["HTTP_PROXY", "http_proxy"]) + ["ALL_PROXY", "all_proxy"]
+    for key in keys:
+        value = (environ.get(key) or "").strip()
+        if value:
+            try:
+                target = parse_proxy_link(value)
+            except ValueError:
+                return None
+            return target if target["kind"] == "proxy" else None
+    return None
+
+
+def system_proxy_configured(environ=None):
+    return any(system_proxy_for(s["host"], s["scheme"], environ)
+               for s in SOURCES)
+
+
+def connect_direct(target_host, target_port, timeout=DEFAULT_TIMEOUT,
+                   scheme="https"):
+    """本机直连到 target（代理留空时测本机出口）。
+
+    本机设有系统代理环境变量时经系统代理发出——与直连启动浏览器
+    走系统代理的实际出口一致；否则裸 TCP 直连。"""
+    sys_proxy = system_proxy_for(target_host, scheme)
+    if sys_proxy:
+        return connect_via_proxy(sys_proxy, target_host, target_port,
+                                 timeout)
+    sock = socket.create_connection((target_host, target_port),
+                                    timeout=timeout)
+    sock.settimeout(timeout)
+    return sock
+
+
+def _connect(proxy, target_host, target_port, timeout, scheme="https"):
+    """proxy 为 {"kind": "direct"} / None 时直连，否则经代理。
+    填了代理/节点时不看系统代理环境变量。"""
+    if not proxy or proxy.get("kind") == "direct":
+        return connect_direct(target_host, target_port, timeout, scheme)
+    return connect_via_proxy(proxy, target_host, target_port, timeout)
+
+
 def fetch_source(proxy, source, timeout=DEFAULT_TIMEOUT):
-    """经代理向单个数据源发一次请求。返回 (parsed, latency_ms)。"""
+    """向单个数据源发一次请求（直连或经代理）。返回 (parsed, latency_ms)。"""
     start = time.monotonic()
-    sock = connect_via_proxy(proxy, source["host"], source["port"], timeout)
+    sock = _connect(proxy, source["host"], source["port"], timeout,
+                    source["scheme"])
     try:
         if source["scheme"] == "https":
             ctx = ssl.create_default_context()
@@ -579,10 +660,11 @@ def fetch_source(proxy, source, timeout=DEFAULT_TIMEOUT):
 
 
 def measure_claude_latency(proxy, timeout=DEFAULT_TIMEOUT):
-    """经代理到 muse.ai:443 的 TCP+TLS 握手延迟 ms；失败返回 None。"""
+    """到 muse.ai:443 的 TCP+TLS 握手延迟 ms（直连或经代理）；
+    失败返回 None。"""
     start = time.monotonic()
     try:
-        sock = connect_via_proxy(proxy, CLAUDE_HOST, 443, timeout)
+        sock = _connect(proxy, CLAUDE_HOST, 443, timeout)
         try:
             ctx = ssl.create_default_context()
             sock = ctx.wrap_socket(sock, server_hostname=CLAUDE_HOST)
@@ -593,14 +675,16 @@ def measure_claude_latency(proxy, timeout=DEFAULT_TIMEOUT):
     return (time.monotonic() - start) * 1000
 
 
-def _probe_via_proxy(proxy, timeout, fetch_fn, claude_fn):
+def _probe_via_proxy(proxy, timeout, fetch_fn, claude_fn, mode="proxy"):
+    """mode: direct（本机直连）/ proxy / node。填了代理/节点时
+    mode 非 direct，失败绝不回退直连。"""
     results, errors, latencies = [], {}, {}
 
     def run_source(source):
         try:
             parsed, ms = fetch_fn(proxy, source, timeout)
             return source, parsed, ms, None
-        except Exception as e:  # 单源失败降级，不重试、不直连
+        except Exception as e:  # 单源失败降级，不重试；代理失败不回退直连
             return source, None, None, e
 
     with ThreadPoolExecutor(max_workers=len(SOURCES) + 1) as pool:
@@ -616,9 +700,18 @@ def _probe_via_proxy(proxy, timeout, fetch_fn, claude_fn):
         claude_ms = claude_future.result()
     if not results:
         detail = "；".join(f"{k}: {v}" for k, v in errors.items())
-        raise ValueError(f"测速失败，全部数据源都连不上（未直连检测）。{detail}")
+        if mode == "direct":
+            raise ValueError(
+                f"直连测速失败，全部数据源都连不上"
+                f"（本机直连出口连不上数据源，请检查本机网络）。{detail}")
+        raise ValueError(
+            f"测速失败，全部数据源都连不上"
+            f"（经代理/节点检测，未直连，不漏本机 IP）。{detail}")
     merged = merge_results(results)
-    return {"merged": merged, "quality": score_quality(merged),
+    return {"mode": mode, "direct": mode == "direct",
+            "system_proxy": bool(mode == "direct"
+                                 and system_proxy_configured()),
+            "merged": merged, "quality": score_quality(merged),
             "claude_ms": claude_ms, "latencies": latencies,
             "sources_ok": len(results), "sources_total": len(SOURCES),
             "source_errors": [f"{k}（{v}）" for k, v in errors.items()]}
@@ -635,14 +728,20 @@ def probe(text, timeout=DEFAULT_TIMEOUT, core_finder=None,
           fetch_fn=None, claude_fn=None):
     """测速查 IP 主入口：text 为表单代理/节点文本。
 
-    绝不直连：空文本报错；节点需 sing-box core，缺失抛
-    CoreMissingError 提示下载（不静默下载）；全部数据源失败抛
-    ValueError（不回退直连）。fetch_fn/claude_fn 可注入便于测试。"""
+    空文本 = 直连，测本机出口（结果 mode="direct"，报告标注
+    「直连（本机出口）」）；填了代理/节点只走代理/节点，失败
+    绝不回退直连。节点需 sing-box core，缺失抛 CoreMissingError
+    提示下载（不静默下载）；全部数据源失败抛 ValueError，
+    文案区分直连/代理。fetch_fn/claude_fn 可注入便于测试。"""
     target = parse_proxy_link(text)
     fetch_fn = fetch_fn or fetch_source
     claude_fn = claude_fn or measure_claude_latency
+    if target["kind"] == "direct":
+        return _probe_via_proxy(target, timeout, fetch_fn, claude_fn,
+                                mode="direct")
     if target["kind"] == "proxy":
-        return _probe_via_proxy(target, timeout, fetch_fn, claude_fn)
+        return _probe_via_proxy(target, timeout, fetch_fn, claude_fn,
+                                mode="proxy")
     # 节点：临时 sing-box 本地 SOCKS
     core = (core_finder or singboxcore.find_core)()
     if not core:
@@ -660,6 +759,7 @@ def probe(text, timeout=DEFAULT_TIMEOUT, core_finder=None,
         try:
             local = {"kind": "proxy", "scheme": "socks5", "host": "127.0.0.1",
                      "port": port, "username": "", "password": ""}
-            return _probe_via_proxy(local, timeout, fetch_fn, claude_fn)
+            return _probe_via_proxy(local, timeout, fetch_fn, claude_fn,
+                                    mode="node")
         finally:
             proc.stop()

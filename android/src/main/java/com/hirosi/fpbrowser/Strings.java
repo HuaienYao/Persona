@@ -409,6 +409,83 @@ public final class Strings {
         put("copy_log", "复制日志", "Copy log");
         put("diag_copied", "诊断日志已复制", "Diagnostics copied");
         put("refresh_quota_now", "立即刷新额度", "Refresh quota now");
+
+        // ---- speed & IP probe (proxy + direct)
+        put("ip_test", "⚡ 测速查 IP", "⚡ Test speed & IP");
+        put("ip_test_again", "⚡ 重新测速查 IP", "⚡ Test again");
+        put("ip_testing", "测速中…", "Testing…");
+        put("ip_test_tip_direct",
+                "代理为空时直连测本机出口；填了代理/节点则只经该代理探测"
+                + "（失败绝不回退直连）。测出口 IP、IPPure 纯净度系数、"
+                + "IP 质量与 Muse 延迟，出口 IP 会被 IPPure/ip-api/"
+                + "ipwho.is/ipapi.co 看到。",
+                "With no proxy, tests this device's direct egress; with a "
+                + "proxy/node filled in, probes through it only (never "
+                + "falls back to direct on failure). Exit IP, IPPure "
+                + "coefficient, IP quality and Muse latency; the exit IP "
+                + "is visible to IPPure/ip-api/ipwho.is/ipapi.co.");
+        put("ip_test_tip_proxy",
+                "只经此代理探测（绝不直连）：出口 IP、IPPure 纯净度系数、"
+                + "IP 质量与 Muse 延迟。出口 IP 会被 IPPure/ip-api/"
+                + "ipwho.is/ipapi.co 看到。",
+                "Probes through this proxy only (never direct): exit IP, "
+                + "IPPure coefficient, purity and Muse latency. The exit "
+                + "IP is visible to IPPure/ip-api/ipwho.is/ipapi.co.");
+        put("ip_paste_first", "请先粘贴代理/节点链接",
+                "Paste a proxy/node link first");
+        put("ip_probing_direct", "  直连探测本机出口中（IPPure + 三源交叉）…",
+                "  Probing direct egress (IPPure + 3 sources)…");
+        put("ip_probing_proxy", "  经代理探测出口中（IPPure + 三源交叉）…",
+                "  Probing exit via proxy (IPPure + 3 sources)…");
+        put("ip_failed_direct", "✗ 测速失败（直连）",
+                "✗ Probe failed (direct)");
+        put("ip_failed_proxy", "✗ 测速失败（未直连泄露本机 IP）",
+                "✗ Probe failed (no direct fallback)");
+        put("ip_direct_exit", "直连（本机出口）",
+                "Direct (this device's egress)");
+        put("ip_direct_banner", "直连（本机出口）· 未经代理",
+                "Direct (this device's egress) · no proxy");
+        put("ip_exit_node", "落地节点", "Exit node");
+        put("ip_this_device", "本机", "This device");
+        put("ip_current_device", "当前设备", "current device");
+        put("ip_chain_direct", "直连", "direct");
+        put("ip_chain_proxy", "代理落地", "proxy");
+        put("ip_chain_probe", "探测", "probe");
+        put("ip_unreachable", "未连通", "unreachable");
+        put("ip_status_direct_ok", "✓ 已直连连通 Muse · 延迟 %dms",
+                "✓ Connected to Muse directly · %dms");
+        put("ip_status_proxy_ok", "✓ 已通过落地节点连通 Muse · 延迟 %dms",
+                "✓ Connected to Muse via exit node · %dms");
+        put("ip_status_direct_fail", "✗ 直连未连通 Muse：%s",
+                "✗ Muse unreachable directly: %s");
+        put("ip_status_proxy_fail", "✗ 经此代理未连通 Muse：%s",
+                "✗ Muse unreachable via this proxy: %s");
+        put("ip_final_exit_direct", "直连出口（本机）：%s",
+                "Direct exit (this device): %s");
+        put("ip_final_exit_proxy", "最终出口：%s", "Final exit: %s");
+        put("ip_proxy_banner", "代理/节点出口 · 未直连",
+                "Proxy/node exit · no direct");
+        put("ip_direct_note", "未经代理，测本机出口",
+                "No proxy; measuring this device");
+        put("ip_proxy_note", "只走代理，失败不回退直连",
+                "Proxy only; never falls back to direct");
+        put("ip_waiting", "等待…", "waiting…");
+        put("ip_probing_short", "探测中…", "probing…");
+        put("ip_elapsed", "已用 %.1fs", "%.1fs elapsed");
+        put("ip_stage_link", "经代理建立链路…", "Opening proxy chain…");
+        put("ip_stage_direct", "直连探测本机出口…",
+                "Probing direct egress…");
+        put("ip_stage_exit", "探测落地出口…", "Probing exit…");
+        put("ip_stage_sources", "IPPure + 三源交叉验证…",
+                "IPPure + 3-source cross-check…");
+        put("ip_stage_claude", "测 Muse 延迟…", "Measuring Muse latency…");
+        put("ip_stage_score", "汇总质量评分…", "Scoring IP quality…");
+        put("ip_purity_bar", "纯净度", "Purity");
+        put("ip_risk_bar", "风险", "Risk");
+        put("ip_unknown", "未知", "unknown");
+        put("ip_ippure_hint", "越低越纯净", "lower = cleaner");
+        put("ip_ippure_na_hint", "数据源未返回，不编造",
+                "not returned; never fabricated");
     }
 
     public static Set<String> keys() {

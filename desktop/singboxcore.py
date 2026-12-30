@@ -3,8 +3,9 @@ sing-box core management for the desktop app (Windows / macOS / Linux).
 
 The core is NOT bundled (it is ~30MB and GPL-3.0). Resolution order:
   1. $FP_SINGBOX_PATH
-  2. <app dir>/sing-box/sing-box(.exe)   (downloaded via download_core())
-  3. sing-box on PATH
+  2. <data dir>/sing-box/sing-box(.exe)  (绿色版数据目录，download_core 落点)
+  3. <app dir>/sing-box/sing-box(.exe)   (轻量版旧落点，兼容查找)
+  4. sing-box on PATH
 download_core() fetches the official SagerNet GitHub release asset for the
 current OS/arch and verifies the SHA-256 digest published by GitHub.
 It is only ever run after an explicit user action (GUI button / CLI command),
@@ -54,6 +55,11 @@ def core_filename(system=None):
 
 
 def core_dir():
+    """核心下载落点：绿色版启动器设了 FP_BROWSER_DATA 时落数据目录
+    （Mac 不往 .app 包内写），否则程序旁 sing-box/（轻量版原行为）。"""
+    data = os.environ.get("FP_BROWSER_DATA")
+    if data:
+        return Path(data).expanduser() / "sing-box"
     return APP_DIR / "sing-box"
 
 
@@ -61,9 +67,10 @@ def find_core():
     env = os.environ.get("FP_SINGBOX_PATH")
     if env and Path(env).exists():
         return env
-    local = core_dir() / core_filename()
-    if local.exists():
-        return str(local)
+    for cand in (core_dir() / core_filename(),
+                 APP_DIR / "sing-box" / core_filename()):
+        if cand.exists():
+            return str(cand)
     return shutil.which("sing-box")
 
 

@@ -1,8 +1,10 @@
+import os
 import socket
 import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app  # noqa: E402
@@ -10,11 +12,10 @@ import ipquality  # noqa: E402
 
 
 class ParseLinkTest(unittest.TestCase):
-    def test_empty_never_direct(self):
+    def test_empty_is_direct(self):
         for text in ("", "   ", None):
-            with self.assertRaises(ValueError) as ctx:
-                ipquality.parse_proxy_link(text)
-            self.assertIn("先填", str(ctx.exception))
+            self.assertEqual(ipquality.parse_proxy_link(text),
+                             {"kind": "direct"})
 
     def test_proxy_forms(self):
         p = ipquality.parse_proxy_link("socks5://user:pass@1.2.3.4:1080")
@@ -286,13 +287,155 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("数据源: 成功 2/4", report)
 
     def test_probe_all_fail_no_direct_fallback(self):
+        seen_kinds = []
+
         def fetch_fail(proxy, source, timeout):
+            seen_kinds.append(proxy.get("kind"))
             raise TimeoutError("timed out")
         with self.assertRaises(ValueError) as ctx:
             ipquality.probe("socks5://127.0.0.1:1080",
                             fetch_fn=fetch_fail,
                             claude_fn=lambda p, t: None)
         self.assertIn("未直连", str(ctx.exception))
+        self.assertIn("不漏本机 IP", str(ctx.exception))
+        # 填了代理失败绝不回退直连：每次请求都走代理
+        self.assertTrue(seen_kinds)
+        self.assertEqual(set(seen_kinds), {"proxy"})
+
+    def test_probe_direct_empty_proxy(self):
+        seen_kinds = []
+
+        def fetch_ok(proxy, source, timeout):
+            seen_kinds.append(proxy.get("kind"))
+            return self._fetch_ok(proxy, source, timeout)
+        result = ipquality.probe(
+            "", fetch_fn=fetch_ok,
+            claude_fn=lambda proxy, timeout: 42.0)
+        self.assertEqual(result["mode"], "direct")
+        self.assertTrue(result["direct"])
+        self.assertEqual(set(seen_kinds), {"direct"})
+        self.assertEqual(result["merged"]["ip"], "203.0.113.7")
+        self.assertEqual(result["quality"]["score"], 100)
+        report = ipquality.format_report(result)
+        self.assertIn("直连（本机出口）", report)
+        self.assertIn("链路: 本机 → 目标", report)
+        self.assertIn("Muse 延迟 42ms", report)
+        self.assertIn("IPPure 系数: 2", report)
+        self.assertNotIn("落地节点", report)
+
+    def test_probe_direct_all_fail_wording(self):
+        def fetch_fail(proxy, source, timeout):
+            raise TimeoutError("timed out")
+        with self.assertRaises(ValueError) as ctx:
+            ipquality.probe("  ", fetch_fn=fetch_fail,
+                            claude_fn=lambda p, t: None)
+        msg = str(ctx.exception)
+        self.assertIn("直连测速失败", msg)
+        self.assertIn("检查本机网络", msg)
+        self.assertNotIn("未直连", msg)
+        self.assertNotIn("不漏本机 IP", msg)
+
+    def test_probe_proxy_mode_labelled(self):
+        result = ipquality.probe(
+            "socks5://127.0.0.1:1080", fetch_fn=self._fetch_ok,
+            claude_fn=lambda proxy, timeout: 88.0)
+        self.assertEqual(result["mode"], "proxy")
+        self.assertFalse(result["direct"])
+        self.assertNotIn("直连（本机出口）",
+                         ipquality.format_report(result))
+
+    def test_direct_region_consistency(self):
+        # 直连出口在日本、表单是美东：提醒并给出可一键套用的 jp 预设
+        result = ipquality.probe(
+            "", fetch_fn=self._fetch_ok,
+            claude_fn=lambda proxy, timeout: 42.0)
+        check = ipquality.check_consistency(
+            result["merged"], "America/New_York", "en-US", app.REGIONS)
+        self.assertEqual(check["suggested_region"], "jp")
+        self.assertIn("不一致", check["warning"])
+        ok = ipquality.check_consistency(
+            result["merged"], "Asia/Tokyo", "ja-JP", app.REGIONS)
+        self.assertIsNone(ok["warning"])
+
+    def test_fetch_source_direct_real_socket(self):
+        # 真实直连 socket 路径（本地假数据源，http 明文）
+        body = (b'{"success": true, "ip": "198.51.100.23", '
+                b'"country": "Japan", "country_code": "JP", '
+                b'"city": "Tokyo", "connection": {"isp": "Example", '
+                b'"asn": 12345}, "timezone": {"id": "Asia/Tokyo"}, '
+                b'"security": {"proxy": false, "vpn": false, '
+                b'"tor": false, "hosting": false}}')
+
+        def handler(server, conn):
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(4096)
+            server.seen = data
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: "
+                         b"application/json\r\nContent-Length: "
+                         + str(len(body)).encode()
+                         + b"\r\nConnection: close\r\n\r\n" + body)
+        server = _FakeServer(handler)
+        server.start()
+        source = {"id": "ipwho", "label": "ipwho.is", "scheme": "http",
+                  "host": "127.0.0.1", "port": server.port, "path": "/"}
+        clean_env = {k: "" for k in (
+            "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
+            "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")}
+        with mock.patch.dict(os.environ, clean_env):
+            parsed, ms = ipquality.fetch_source({"kind": "direct"}, source,
+                                                timeout=5)
+        server.join(5)
+        self.assertEqual(parsed["ip"], "198.51.100.23")
+        self.assertGreaterEqual(ms, 0)
+        self.assertIn(b"GET / HTTP/1.1", server.seen)
+
+    def test_system_proxy_env_parsing(self):
+        env = {"HTTPS_PROXY": "http://u:p@127.0.0.1:3128",
+               "NO_PROXY": "localhost,.example.com"}
+        p = ipquality.system_proxy_for("my.ippure.com", "https", env)
+        self.assertEqual((p["host"], p["port"], p["username"]),
+                         ("127.0.0.1", 3128, "u"))
+        self.assertIsNone(ipquality.system_proxy_for(
+            "api.example.com", "https", env))  # NO_PROXY 命中
+        self.assertIsNone(ipquality.system_proxy_for(
+            "ip-api.com", "http", env))  # 只有 HTTPS_PROXY 时 http 不走
+        env2 = {"ALL_PROXY": "socks5://127.0.0.1:1080"}
+        self.assertEqual(ipquality.system_proxy_for(
+            "ip-api.com", "http", env2)["scheme"], "socks5")
+        self.assertIsNone(ipquality.system_proxy_for(
+            "my.ippure.com", "https", {}))
+
+    def test_direct_fetch_via_system_proxy(self):
+        # 直连 + 系统代理环境变量：经系统代理 CONNECT（本机实际出口）
+        body = (b'{"success": true, "ip": "198.51.100.24", '
+                b'"country_code": "US", "security": {"hosting": true}}')
+
+        def handler(server, conn):
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(4096)
+            server.seen = data
+            conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            req = b""
+            while b"\r\n\r\n" not in req:
+                req += conn.recv(4096)
+            server.seen += req
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: "
+                         + str(len(body)).encode()
+                         + b"\r\nConnection: close\r\n\r\n" + body)
+        server = _FakeServer(handler)
+        server.start()
+        source = {"id": "ipwho", "label": "ipwho.is", "scheme": "http",
+                  "host": "ipwho.is", "port": 80, "path": "/"}
+        env = {"HTTP_PROXY": f"http://127.0.0.1:{server.port}",
+               "NO_PROXY": ""}
+        with mock.patch.dict(os.environ, env):
+            parsed, _ms = ipquality.fetch_source({"kind": "direct"},
+                                                 source, timeout=5)
+        server.join(5)
+        self.assertEqual(parsed["ip"], "198.51.100.24")
+        self.assertIn(b"CONNECT ipwho.is:80", server.seen)
 
     def test_probe_node_core_missing(self):
         link = ("vless://123e4567-e89b-12d3-a456-426614174000"

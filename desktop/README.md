@@ -14,9 +14,11 @@
   同步 ID + 密码、服务端只存密文，可开自动同步（见下）
 - **外观（v0.5.1）**：深浅模式（跟随系统/浅色/深色）× 4 套主题
   （深空紫/墨黑金/海洋蓝/樱花粉）× 中英切换，菜单「设置」里调、自动保存
-- **测速查 IP（v0.5.3）**：表单代理框下方点「测速查 IP」，经代理/节点
-  （绝不直连）查出口 IP、纯净度评分（透明扣分）、住宅/机房/代理类型、
-  原生/广播、IPPure 系数与到 Muse 的延迟；时区语言与出口不一致时提醒
+- **测速查 IP（v0.5.3）**：表单代理框下方点「测速查 IP」查出口 IP、
+  纯净度评分（透明扣分）、住宅/机房/代理类型、原生/广播、IPPure 系数
+  与到 Muse 的延迟；**代理留空 = 直连测本机出口**（质量卡标注
+  「直连（本机出口）」，本机设有系统代理时经系统代理发出并注明），
+  填了代理/节点只走代理、失败不回退直连；时区语言与出口不一致时提醒
   并可一键套用地区预设。节点测速需先下载 sing-box 核心
 - **代理池（v0.5.3）**：管理节点与订阅（base64/明文订阅、刷新、搜索筛选、
   单个测速），账号表单可从代理池选节点（存链接快照）；代理池随同步
@@ -36,20 +38,40 @@
 >   已有环境在「自定义环境信息」里有一键对齐按钮，
 >   命令行可用 `python app.py custom 环境名 --align-chrome`。
 
-## 安装与运行
+## 两个类别（选一个）
+
+| 类别 | 包 | 大小 | 适用 |
+|---|---|---|---|
+| 轻量版 | `fingerprint-browser-desktop.zip` | 约 100–200KB | 已装 Python 3.10+，或愿意装；Win/Mac/Linux 通用 |
+| 绿色免装版（Windows） | `persona-desktop-windows-portable.zip` | 几十 MB（带 Python 运行时） | 不想装 Python：解压双击 `千面.exe` |
+| 绿色免装版（Mac） | `persona-desktop-macos-portable.zip` | 几十 MB（带双架构运行时，Apple Silicon 与 Intel 通用） | 不想装 Python：解压双击 `千面.app` |
+
+绿色版仍需本机有 Chrome / Edge（浏览器不打包）；sing-box 核心仍不预装，
+用到节点时在界面里点「下载 sing-box 核心」按需下载（官方源 + 校验）。
+绿色版无代码签名证书，首次打开会有未知开发者警告，放行方法见包内
+`README-先看我.md`（Windows：SmartScreen「更多信息」→「仍要运行」；
+Mac：右键 `千面.app` →「打开」，或系统设置「隐私与安全性」→「仍要打开」）。
+
+数据兼容：三类包数据格式完全相同。轻量版数据在程序旁 `data/`；
+绿色 Windows 版数据在 `千面.exe` 旁 `data/`（整个文件夹一起移动）；
+绿色 Mac 版数据在 `~/Library/Application Support/千面 Persona/data/`。
+迁移 = 关掉程序后把旧 `data/` 里的内容整体拷到新位置（账号、Cookie、
+代理池、同步配置都在里面；含代理凭据明文，别外传）。
+
+## 安装与运行（轻量版）
 
 ### Windows
 
 1. 装 [Python 3.10+](https://www.python.org/downloads/)，安装时勾选
    *Add python.exe to PATH*，tcl/tk 保持默认勾选；装好 Chrome 或 Edge。
 2. 解压本包，双击 `启动.bat`。
-3. 浏览器路径一般自动识别；找不到就在界面顶部手动填
+3. 双击后会打开卡片式管理窗口（与手机版同风格）。浏览器路径一般
+   自动识别；找不到就在「设置」里手动填
    `C:\Program Files\Google\Chrome\Application\chrome.exe`。
 
 ### macOS（Intel 与 Apple Silicon 都支持）
 
-1. 装 Python 3.10+（python.org 官方包，自带 Tkinter）和 Chrome 或 Edge。
-   系统自带 `python3` 若提示缺 Tkinter，请装官方包。
+1. 装 Python 3.10+（python.org 官方包）和 Chrome 或 Edge。
 2. 解压后双击 `start.command`。若提示「无法打开，因为来自身份不明的开发者」
    （Gatekeeper）：右键点 `start.command` →「打开」→ 再点「打开」；
    或在终端执行 `chmod +x start.command && ./start.command`。
@@ -57,7 +79,7 @@
 
 ### Linux
 
-`./start.sh`（需 python3-tk 与 Chrome/Chromium）。
+`./start.sh`（需 Chrome/Chromium；旧 Tk 界面加 `--tk`，需 python3-tk）。
 
 ## 使用
 
@@ -284,4 +306,4 @@ python app.py delete 账号1
 >
 > v0.5.1：账号同步（自建 Cloudflare Worker，端到端加密，手动/自动推送拉取，CLI `sync-push`/`sync-pull`/`sync-status`）；外观设置（深浅模式跟随系统/浅/深 × 深空紫/墨黑金/海洋蓝/樱花粉 4 套主题 × 中英切换，菜单「设置」）。
 >
-> v0.5.3：测速查 IP（经代理/节点查出口纯净度/类型/原生广播/IPPure 系数/Muse 延迟，绝不直连，时区语言不一致提醒+一键套用地区预设）；代理池（节点/订阅管理、base64/明文订阅、搜索筛选、账号表单选节点存快照，随同步导出/导入与 Cloudflare 同步）。
+> v0.5.3：测速查 IP（代理留空直连测本机出口、填代理只走代理不回退，查出口纯净度/类型/原生广播/IPPure 系数/Muse 延迟，时区语言不一致提醒+一键套用地区预设）；代理池（节点/订阅管理、base64/明文订阅、搜索筛选、账号表单选节点存快照，随同步导出/导入与 Cloudflare 同步）。
