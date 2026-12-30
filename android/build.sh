@@ -63,12 +63,15 @@ need_libbox() {
   fi
 }
 
-# ---- debug signing key (self-signed; not for app stores) ----
+# ---- signing key: must be the original keystore, never auto-generate ----
+# Auto-generating a fresh key changes the certificate and breaks
+# overwrite-install (signature conflict) for existing users.
 if [ ! -f "$ROOT/debug.keystore" ]; then
-  "$JDK/bin/keytool" -genkeypair -v -keystore "$ROOT/debug.keystore" \
-    -storepass android -keypass android -alias androiddebugkey \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+  echo "error: $ROOT/debug.keystore not found." >&2
+  echo "Refusing to auto-generate a new signing key: it would change the" >&2
+  echo "certificate and existing installs could not upgrade in place." >&2
+  echo "Restore the original debug.keystore (from private backup) and retry." >&2
+  exit 1
 fi
 
 build_flavor() {
