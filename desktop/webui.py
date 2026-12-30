@@ -30,6 +30,7 @@ import ipquality  # noqa: E402
 import proxypool  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
+import updatecheck  # noqa: E402
 try:
     import cdp
 except Exception:  # CDP 模块缺失时界面照常，自动化降级为不可用
@@ -738,6 +739,19 @@ class WebUI:
             self.browser_path = (v["browser_path"] or "").strip()
         self.save_config()
         return {"settings": self.settings, "msg": "设置已保存"}
+
+    def act_update_check(self, v):
+        # Direct fetch of the official repo's latest release; never
+        # through an account proxy. Failure raises -> UI shows it.
+        rel = updatecheck.fetch_latest()
+        rel["current"] = A.APP_VERSION
+        rel["newer"] = updatecheck.is_newer(rel["version"], A.APP_VERSION)
+        rel["repo_url"] = updatecheck.REPO_URL
+        rel["platform"] = ("windows" if sys.platform.startswith("win")
+                           else "macos" if sys.platform == "darwin"
+                           else "lightweight")
+        rel["asset_names"] = updatecheck.ASSETS
+        return {"update": rel}
 
     def act_download_core(self, v):
         path = singboxcore.download_core()
@@ -1579,10 +1593,16 @@ function ipResultHTML(d){
  <details class="ip-details"><summary>详细报告（扣分依据 / 标记 / 数据源）</summary>
  <div class="ip-report">${esc(d.report||"")}</div></details>
  </div></div>`;}
+function scrollIpIntoView(out,force){if(!out)return;
+ requestAnimationFrame(()=>{const r=out.getBoundingClientRect();
+  const box=out.closest(".sheet");const b=box?box.getBoundingClientRect():null;
+  const top=b?Math.max(0,b.top):0,bottom=b?Math.min(innerHeight,b.bottom):innerHeight;
+  const fully=r.top>=top&&r.bottom<=bottom;
+  if(force||!fully)out.scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:r.height>bottom-top?"start":"end"});});}
 async function ipCheck(inputId,outId,btn){const direct=!val(inputId).trim();
  const out=document.getElementById(outId);
  btn.disabled=true;btn.textContent=direct?"直连测速中…":"测速中…";
- const stop=startIpLoading(out,direct);
+ const stop=startIpLoading(out,direct);scrollIpIntoView(out,true);
  try{const d=await api("ip_check",{proxy:val(inputId),
  timezone:val("f-tz"),language:val("f-lang")});
  ipSuggestedPreset=d.suggested_preset||null;
@@ -1590,7 +1610,7 @@ async function ipCheck(inputId,outId,btn){const direct=!val(inputId).trim();
  }catch(e){out.innerHTML=direct?
  `<div class="result err ip-error">直连测速失败：${esc(e.message)}</div>`
  :`<div class="result err ip-error">测速失败：${esc(e.message)}（未直连，不漏本机 IP）</div>`;}
- finally{stop();}
+ finally{stop();scrollIpIntoView(out,false);}
  btn.disabled=false;btn.textContent="⚡ 测速查 IP";}
 function renderQuota(){const ps=[...S.profiles].sort((a,b)=>(a.quota.pct??999)-(b.quota.pct??999));
  const low=ps.filter(p=>p.quota.low||(p.quota.pct!==null&&p.quota.pct<10)).length;
@@ -1676,13 +1696,13 @@ function renderPool(){const nodes=S.pool.nodes.filter(n=>
 async function poolTest(id,btn){const n=S.pool.nodes.find(x=>x.id===id);
  const out=document.getElementById("pool-ip-"+id);
  btn.disabled=true;btn.textContent="测速中…";
- const stop=startIpLoading(out,false);
+ const stop=startIpLoading(out,false);scrollIpIntoView(out,true);
  try{const d=await api("ip_check",{proxy:n.link});
  ipSuggestedPreset=null;
  out.innerHTML=ipResultHTML(d);animateIpCard(out);}
  catch(e){out.innerHTML=
  `<div class="result err ip-error">失败：${esc(e.message)}（未直连，不漏本机 IP）</div>`;}
- finally{stop();}
+ finally{stop();scrollIpIntoView(out,false);}
  btn.disabled=false;btn.textContent="⚡ 测速";}
 function poolRename(id){const n=S.pool.nodes.find(x=>x.id===id);
  sheet(`<h2>节点改名</h2><label>名称</label><input id="pn-name" value="${esc(n.name||"")}">
@@ -1776,9 +1796,40 @@ function openSettings(){const st=S.settings;
  <button class="btn" style="flex:none" onclick="saveSettings({browser_path:val('st-browser')})">保存</button></div>
  <div class="small" style="margin-top:8px">浏览器：${S.browser_found?"已找到":"未找到，请安装 Chrome 或填路径"} ·
  sing-box 核心：${S.core_found?"已就绪":"未下载（节点转发需要）"}<br>数据目录：${esc(S.data_dir)}</div>
+ <label>关于与更新</label>
+ <div class="small">千面 Persona v${S.version} · github.com/HuaienYao/Persona</div>
+ <div class="sacts" style="justify-content:flex-start">
+ <button class="btn" onclick="checkUpdate()">${updateKnown?"🔴 ":""}检查更新</button>
+ <button class="btn" onclick="window.open('https://github.com/HuaienYao/Persona','_blank')">GitHub 项目</button></div>
  <div class="sacts"><button class="btn" onclick="act('download_core',{},false).then(()=>load())">下载 sing-box 核心</button>
  <button class="btn" onclick="act('open_data',{},false)">打开数据目录</button>
  <button class="btn primary" onclick="closeSheet()">关闭</button></div>`);}
+let updateKnown=null;
+async function checkUpdate(){toast("正在检查 GitHub…");
+ try{const d=await act("update_check",{},false);showUpdate(d.update);}
+ catch(e){toast("检查更新失败（直连）："+e.message,true);}}
+function fmtPub(iso){if(!iso||iso.length<16)return "";
+ const d=new Date(iso);return isNaN(d)?iso.slice(0,10):
+ d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+
+ String(d.getDate()).padStart(2,"0")+" "+String(d.getHours()).padStart(2,"0")+
+ ":"+String(d.getMinutes()).padStart(2,"0");}
+function showUpdate(u){updateKnown=u.newer?u.version:null;markUpdateDot();
+ const asset=u.assets[u.asset_names[u.platform]]||u.assets[u.asset_names.lightweight];
+ const dl=asset?asset.url:u.html_url;
+ sheet(`<h2>检查更新</h2><div class="sub">github.com/HuaienYao/Persona</div>
+ <div style="font-size:17px;font-weight:700;margin-top:10px">${u.newer?`发现新版 v${esc(u.version)}`:"已是最新版"}</div>
+ <div class="small" style="margin-top:6px">当前 v${esc(u.current)}<br>最新 v${esc(u.version)}${u.published_at?" · 发布于 "+esc(fmtPub(u.published_at)):""}</div>
+ <label>更新说明</label>
+ <div style="max-height:42vh;overflow:auto;white-space:pre-wrap;font-size:13px;line-height:1.6;background:var(--soft);border-radius:14px;padding:12px 14px">${esc(u.notes||"（无更新说明）")}</div>
+ <div class="sacts">
+ ${u.newer?`<button class="btn primary" onclick="window.open('${dl}','_blank')">下载更新</button>
+ <button class="btn" onclick="window.open('${u.html_url}','_blank')">去项目页面</button>`:
+ `<button class="btn primary" onclick="window.open('${u.html_url}','_blank')">去项目页面</button>`}
+ <button class="btn" onclick="closeSheet()">稍后</button></div>`);}
+function markUpdateDot(){const b=document.getElementById("b-set");
+ if(b)b.textContent=(updateKnown?"🔴 ":"")+"⚙ 设置";}
+async function silentUpdateCheck(){try{const d=await act("update_check",{},false);
+ updateKnown=d.update.newer?d.update.version:null;markUpdateDot();}catch(e){}}
 async function saveSettings(patch){const d=await act("settings",
  {...S.settings,...patch},false);S.settings=d.settings;await load();openSettings();}
 
@@ -1804,7 +1855,7 @@ async function saveSettings(patch){const d=await act("settings",
 setInterval(()=>api("heartbeat").catch(()=>{}),3000);api("heartbeat").catch(()=>{});
 setInterval(()=>{if(!document.getElementById("mask").classList.contains("show")
  &&!document.querySelector(".menu"))load().catch(()=>{});},6000);
-load().then(()=>{const h=location.hash.slice(1);
+load().then(()=>{setTimeout(silentUpdateCheck,2500);const h=location.hash.slice(1);
  if(["quota","pool","groups"].includes(h)){view=h;render();}
  if(h==="new")openAccount();}).catch(e=>toast(e.message,true));
 </script>

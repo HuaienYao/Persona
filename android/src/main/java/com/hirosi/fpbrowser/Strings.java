@@ -157,6 +157,14 @@ public final class Strings {
         put("menu_storage", "存储占用", "Storage usage");
         put("menu_storage_sub", "应用数据与缓存大小", "App data and cache size");
         put("menu_about", "关于与局限说明", "About & limitations");
+        put("menu_update", "检查更新", "Check for updates");
+        put("menu_update_sub", "当前 v%s · GitHub 最新版",
+                "Current v%s · latest on GitHub");
+        put("menu_update_new", "新版 v%s", "v%s available");
+        put("menu_github", "GitHub 项目", "GitHub project");
+        put("menu_auto_update", "启动时检查更新", "Check on launch");
+        put("menu_auto_update_sub", "静默检查，有新版菜单显示红点",
+                "Silent check; red dot in menu when an update exists");
         put("menu_clear_cache", "一键清缓存", "Clear cache");
         put("menu_clear_cache_sub", "释放缓存空间，登录态不受影响",
                 "Free cache space; logins unaffected");

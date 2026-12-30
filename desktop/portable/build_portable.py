@@ -6,7 +6,7 @@ DESK = Path.home() / "workspace/persona-repo/desktop"
 OUT = Path.home() / "workspace/your_files"
 PY_FILES = ["app.py", "webui.py", "cdp.py", "ipquality.py", "appearance.py",
             "cloudsync.py", "aesgcm.py", "nodeparse.py", "proxypool.py",
-            "singboxcore.py", "syncformat.py"]
+            "singboxcore.py", "syncformat.py", "updatecheck.py"]
 
 WIN_README = """# 千面 Persona 电脑版 · Windows 绿色免装版（v0.5.4）
 

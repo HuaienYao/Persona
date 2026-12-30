@@ -45,6 +45,7 @@ public class TestMain {
         testGroupNoteCookie();
         testIpQualityAndPool();
         testLaunchAnim();
+        testUpdateCheck();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -1627,5 +1628,51 @@ public class TestMain {
         check("no replay on recreate", !LaunchAnimLogic.shouldPlay(false,true,1f));
         check("reduce motion skips", !LaunchAnimLogic.shouldPlay(false,false,0f));
         check("reveal near end", LaunchAnimLogic.REVEAL_AT>0.7f && LaunchAnimLogic.REVEAL_AT<1f);
+    }
+
+    static void testUpdateCheck() {
+        System.out.println("== UpdateCheck ==");
+        check("newer minor", UpdateCheck.isNewer("0.5.5", "0.5.4"));
+        check("same not newer", !UpdateCheck.isNewer("v0.5.4", "0.5.4"));
+        check("older not newer", !UpdateCheck.isNewer("0.5.3", "0.5.4"));
+        check("patch pad", UpdateCheck.isNewer("0.6", "0.5.9"));
+        check("garbage not newer", !UpdateCheck.isNewer("abc", "0.5.4"));
+        eq("full asset", UpdateCheck.assetNameFor("full"),
+                "android-fingerprint-browser-full.apk");
+        eq("lite asset", UpdateCheck.assetNameFor("lite"),
+                "android-fingerprint-browser-lite.apk");
+        check("official url ok", UpdateCheck.isOfficialAssetUrl(
+                "https://github.com/HuaienYao/Persona/releases/download/"
+                + "v0.5.5/android-fingerprint-browser-full.apk"));
+        check("foreign url rejected", !UpdateCheck.isOfficialAssetUrl(
+                "https://github.com/evil/Persona/releases/download/"
+                + "v9/android-fingerprint-browser-full.apk"));
+        String json = "{\"tag_name\":\"v0.5.5\",\"name\":\"v0.5.5\","
+                + "\"body\":\"notes here\","
+                + "\"published_at\":\"2026-12-31T00:00:00Z\","
+                + "\"html_url\":\"https://github.com/HuaienYao/Persona"
+                + "/releases/tag/v0.5.5\",\"assets\":["
+                + "{\"name\":\"android-fingerprint-browser-lite.apk\","
+                + "\"size\":100,\"browser_download_url\":"
+                + "\"https://github.com/HuaienYao/Persona/releases/"
+                + "download/v0.5.5/android-fingerprint-browser-lite.apk\"},"
+                + "{\"name\":\"android-fingerprint-browser-full.apk\","
+                + "\"size\":200,\"browser_download_url\":"
+                + "\"https://github.com/HuaienYao/Persona/releases/"
+                + "download/v0.5.5/android-fingerprint-browser-full.apk\"}]}";
+        UpdateCheck.Release r = UpdateCheck.parseLatest(json, "full");
+        check("parse release", r != null);
+        eq("release version", r.version, "0.5.5");
+        eq("release notes", r.notes, "notes here");
+        eq("release published", r.publishedAt, "2026-12-31T00:00:00Z");
+        eq("full asset picked", r.assetName,
+                "android-fingerprint-browser-full.apk");
+        eq("asset size", r.assetSize, 200L);
+        UpdateCheck.Release rl = UpdateCheck.parseLatest(json, "lite");
+        eq("lite asset picked", rl.assetName,
+                "android-fingerprint-browser-lite.apk");
+        check("bad json null", UpdateCheck.parseLatest("{}", "full") == null);
+        check("bad tag null", UpdateCheck.parseLatest(
+                "{\"tag_name\":\"nightly\"}", "full") == null);
     }
 }

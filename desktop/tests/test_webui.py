@@ -150,6 +150,16 @@ class WebUITest(unittest.TestCase):
                     "暂不可用", "prefers-reduced-motion", "ip-warn",
                     "失败不回退直连"):
             self.assertIn(key, webui.HTML)
+        # 测速后自动滚动到动画/结果卡（新建编辑 + 代理池，点击强制滚、
+        # 结果出来不在视口再滚）
+        self.assertIn("scrollIpIntoView", webui.HTML)
+        self.assertEqual(webui.HTML.count("scrollIpIntoView(out,true)"), 2)
+        self.assertEqual(webui.HTML.count("scrollIpIntoView(out,false)"), 2)
+        # 检查更新 + GitHub 入口：更新说明抽屉、下载/项目页面/稍后、静默红点
+        for key in ("checkUpdate", "showUpdate", "silentUpdateCheck",
+                    "markUpdateDot", "下载更新", "去项目页面", "稍后",
+                    "github.com/HuaienYao/Persona", "update_check"):
+            self.assertIn(key, webui.HTML)
 
 
 if __name__ == "__main__":

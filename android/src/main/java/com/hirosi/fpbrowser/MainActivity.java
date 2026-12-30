@@ -157,6 +157,8 @@ public class MainActivity extends Activity {
     private LaunchAnimView launchAnim;
     private static boolean launchAnimPlayed; // cold start only, per process
     private TextView homeSubtitle;
+    private View homeUpdateDot; // red dot on home menu btn when update known
+    private boolean updateDownloading;
     private EditText homeSearch;
     private LinearLayout homeChips;
     private LinearLayout homeGroupChips;
@@ -265,6 +267,9 @@ public class MainActivity extends Activity {
         refreshApprovalBanner();
         // Cloud auto-sync: pull-merge shortly after launch (cloud newer only).
         approvalHandler.postDelayed(() -> maybeAutoSyncPull("启动"), 1500);
+        // Silent update check (direct, throttled; red dot only).
+        refreshUpdateDot();
+        approvalHandler.postDelayed(this::maybeSilentUpdateCheck, 2500);
     }
 
     /**
@@ -1598,6 +1603,31 @@ public class MainActivity extends Activity {
         persona.setLetterSpacing(0.28f);
         persona.setPadding(dp(10), dp(5), 0, 0);
         brandRow.addView(persona);
+        brandRow.addView(new View(this), new LinearLayout.LayoutParams(
+                0, 1, 1));
+        FrameLayout menuWrap = new FrameLayout(this);
+        Button homeMenu = new Button(this);
+        homeMenu.setText("⋯");
+        homeMenu.setAllCaps(false);
+        homeMenu.setTextColor(Color.WHITE);
+        homeMenu.setTextSize(22);
+        homeMenu.setBackgroundColor(Color.TRANSPARENT);
+        homeMenu.setMinWidth(0);
+        homeMenu.setMinimumWidth(0);
+        homeMenu.setPadding(dp(14), dp(2), dp(6), dp(2));
+        homeMenu.setOnClickListener(v -> showMenu());
+        menuWrap.addView(homeMenu);
+        homeUpdateDot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(0xFFE5484D);
+        homeUpdateDot.setBackground(dotBg);
+        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(
+                dp(9), dp(9), Gravity.TOP | Gravity.END);
+        dotLp.setMargins(0, dp(4), dp(2), 0);
+        menuWrap.addView(homeUpdateDot, dotLp);
+        brandRow.addView(menuWrap);
+        refreshUpdateDot();
         homeHead.addView(brandRow);
         TextView slogan = text(t("slogan"), 11, 0xE6FFFFFF, false);
         slogan.setPadding(0, dp(2), 0, 0);
@@ -3852,10 +3882,15 @@ public class MainActivity extends Activity {
             running[0] = true;
             testBtn.setEnabled(false);
             testBtn.setText(t("ip_testing"));
+            hideKeyboard(testBtn);
             resultBox.setVisibility(View.VISIBLE);
             resultBox.removeAllViews();
             final List<Animator> probeAnims = new ArrayList<>();
             resultBox.addView(ipLoadingCard(direct, probeAnims, running));
+            // Bring the loading animation into view: the result card sits
+            // below the fold in the tall new/edit sheets, so without this
+            // the user has to scroll down by hand to see it.
+            scrollResultIntoView(resultBox, true);
             new Thread(() -> {
                 IpQuality.Probe result = null;
                 String error = null;
@@ -3950,10 +3985,83 @@ public class MainActivity extends Activity {
                         resultBox.addView(proxyResultCard(
                                 fr, applyRegion, currentTzLang));
                     }
+                    // Result card is taller than the loading card; if it
+                    // is not fully in view (user scrolled away, keyboard
+                    // resize, …) scroll to it once more.
+                    scrollResultIntoView(resultBox, false);
                 });
             }, "proxy-probe").start();
         });
         return box;
+    }
+
+    private void hideKeyboard(View anchor) {
+        try {
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager)
+                            getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null && anchor.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(anchor.getWindowToken(), 0);
+            }
+            View focus = getCurrentFocus();
+            if (focus != null) focus.clearFocus();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Smooth-scroll the enclosing sheet ScrollView so {@code target}
+     * (the probe animation / result card) is fully visible. With
+     * {@code force=false} this is a no-op when the card is already
+     * fully in view, so a user who scrolled up to edit the form while
+     * the probe ran is only pulled back if the result is off-screen.
+     * Delayed a beat so layout (and the keyboard-dismiss resize) has
+     * settled before measuring.
+     */
+    private void scrollResultIntoView(View target, boolean force) {
+        target.postDelayed(() -> {
+            ScrollView scroll = null;
+            View v = target;
+            while (v.getParent() instanceof View) {
+                v = (View) v.getParent();
+                if (v instanceof ScrollView) {
+                    scroll = (ScrollView) v;
+                    break;
+                }
+            }
+            if (scroll == null || scroll.getChildCount() == 0) return;
+            View content = scroll.getChildAt(0);
+            int top = 0;
+            View u = target;
+            while (u != null && u != content) {
+                top += u.getTop();
+                u = u.getParent() instanceof View
+                        ? (View) u.getParent() : null;
+            }
+            int bottom = top + target.getHeight();
+            int viewTop = scroll.getScrollY() + scroll.getPaddingTop();
+            int viewBottom = scroll.getScrollY() + scroll.getHeight()
+                    - scroll.getPaddingBottom();
+            if (!force && top >= viewTop && bottom <= viewBottom) return;
+            int margin = dp(10);
+            int dest;
+            if (target.getHeight() + margin * 2
+                    >= viewBottom - viewTop) {
+                // Taller than the viewport: align its top.
+                dest = top - margin;
+            } else {
+                // Align its bottom so the whole card shows.
+                dest = bottom + margin - (viewBottom - viewTop);
+            }
+            int max = Math.max(0, content.getHeight()
+                    - (viewBottom - viewTop));
+            dest = Math.max(0, Math.min(dest, max));
+            if (reducedMotion()) {
+                scroll.scrollTo(0, dest);
+            } else {
+                scroll.smoothScrollTo(0, dest);
+            }
+        }, 260);
     }
 
     private int scoreColor(int score) {
@@ -5290,7 +5398,30 @@ public class MainActivity extends Activity {
                         () -> showApprovalSettings())
                 .add("settings", t("menu_storage"), t("menu_storage_sub"),
                         () -> showStorage())
-                .add("user", t("menu_about"), "千面 Persona v0.5.1",
+                .addBadge("refresh", t("menu_update"),
+                        tf("menu_update_sub", currentVersion()),
+                        knownUpdateVersion() != null
+                                ? tf("menu_update_new", knownUpdateVersion())
+                                : null,
+                        () -> checkUpdate(true))
+                .addBadge("sparkle", t("menu_auto_update"),
+                        t("menu_auto_update_sub"),
+                        t(autoUpdateCheckEnabled() ? "enabled" : "disabled"),
+                        () -> {
+                            boolean on = !autoUpdateCheckEnabled();
+                            updatePrefs().edit()
+                                    .putBoolean("auto", on).apply();
+                            toast(en() ? (on
+                                            ? "Launch update check on"
+                                            : "Launch update check off")
+                                    : (on ? "已开启启动时检查更新"
+                                          : "已关闭启动时检查更新"));
+                            if (on) maybeSilentUpdateCheck();
+                        })
+                .add("copy", t("menu_github"), "github.com/HuaienYao/Persona",
+                        () -> openExternal(UpdateCheck.REPO_URL))
+                .add("user", t("menu_about"),
+                        "千面 Persona v" + currentVersion(),
                         () -> showAbout()));
         groups.add(new MenuGroup(t("menu_danger"))
                 .addDanger("refresh", t("menu_clear_cache"), t("menu_clear_cache_sub"),
@@ -5413,9 +5544,371 @@ public class MainActivity extends Activity {
                 });
     }
 
+    // ------------------------------------------------------------ 检查更新
+    private SharedPreferences updatePrefs() {
+        return getSharedPreferences("update_check", MODE_PRIVATE);
+    }
+
+    private String currentVersion() {
+        try {
+            PackageInfo pi = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            if (pi.versionName != null) return pi.versionName;
+        } catch (Exception ignored) {
+        }
+        return "0.5.4";
+    }
+
+    private boolean autoUpdateCheckEnabled() {
+        return updatePrefs().getBoolean("auto", true);
+    }
+
+    /** Known newer version from the last check, or null. */
+    private String knownUpdateVersion() {
+        String v = updatePrefs().getString("latest", "");
+        return UpdateCheck.isNewer(v, currentVersion()) ? v : null;
+    }
+
+    private void refreshUpdateDot() {
+        if (homeUpdateDot != null) {
+            homeUpdateDot.setVisibility(knownUpdateVersion() != null
+                    ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void openExternal(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            copyToClipboard(url);
+            toast(en() ? "No browser found; link copied"
+                    : "没找到浏览器，链接已复制");
+        }
+    }
+
+    /** Silent launch check: throttled to 6h, failures stay silent. */
+    private void maybeSilentUpdateCheck() {
+        if (!autoUpdateCheckEnabled()) return;
+        long last = updatePrefs().getLong("checked_at", 0);
+        if (System.currentTimeMillis() - last < 6L * 3600 * 1000) {
+            refreshUpdateDot();
+            return;
+        }
+        fetchLatestRelease((rel, err) -> {
+            if (rel != null) rememberRelease(rel);
+            refreshUpdateDot();
+        });
+    }
+
+    private interface ReleaseCallback {
+        void done(UpdateCheck.Release rel, String error);
+    }
+
+    /**
+     * Fetch the official repo's latest release DIRECTLY (never through
+     * an account proxy — ProxyController only affects WebViews, and
+     * this uses Proxy.NO_PROXY explicitly). Callback on UI thread.
+     */
+    private void fetchLatestRelease(ReleaseCallback cb) {
+        new Thread(() -> {
+            UpdateCheck.Release rel = null;
+            String error = null;
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(UpdateCheck.API_LATEST)
+                        .openConnection(Proxy.NO_PROXY);
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                c.setRequestProperty("Accept",
+                        "application/vnd.github+json");
+                c.setRequestProperty("User-Agent", "Persona-Android");
+                int code = c.getResponseCode();
+                if (code != 200) {
+                    throw new java.io.IOException("GitHub HTTP " + code);
+                }
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                try (InputStream in = c.getInputStream()) {
+                    byte[] b = new byte[8192];
+                    int n;
+                    while ((n = in.read(b)) > 0) {
+                        buf.write(b, 0, n);
+                        if (buf.size() > 1024 * 1024) {
+                            throw new java.io.IOException("响应过大");
+                        }
+                    }
+                }
+                rel = UpdateCheck.parseLatest(
+                        buf.toString(StandardCharsets.UTF_8.name()),
+                        SingBoxManager.FLAVOR);
+                if (rel == null) {
+                    throw new java.io.IOException(en()
+                            ? "Unexpected release data"
+                            : "Release 数据无法解析");
+                }
+            } catch (Exception e) {
+                error = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            final UpdateCheck.Release fr = rel;
+            final String fe = error;
+            runOnUiThread(() -> cb.done(fr, fe));
+        }, "update-check").start();
+    }
+
+    private void rememberRelease(UpdateCheck.Release rel) {
+        updatePrefs().edit()
+                .putString("latest", rel.version)
+                .putLong("checked_at", System.currentTimeMillis())
+                .apply();
+    }
+
+    /** Manual check from the menu: always reports a result. */
+    private void checkUpdate(boolean manual) {
+        if (manual) toast(en() ? "Checking GitHub…" : "正在检查 GitHub…");
+        fetchLatestRelease((rel, err) -> {
+            if (rel == null) {
+                if (manual) {
+                    toast(en() ? "Update check failed (direct): " + err
+                            : "检查更新失败（直连）：" + err);
+                }
+                return;
+            }
+            rememberRelease(rel);
+            refreshUpdateDot();
+            showUpdateSheet(rel);
+        });
+    }
+
+    private String formatPublished(String iso) {
+        if (iso == null || iso.length() < 16) return "";
+        try {
+            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.ROOT);
+            in.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            java.util.Date d = in.parse(iso);
+            java.text.SimpleDateFormat out = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm", java.util.Locale.ROOT);
+            return out.format(d);
+        } catch (Exception e) {
+            return iso.substring(0, 10);
+        }
+    }
+
+    /**
+     * Update drawer: version, publish time, scrollable release notes.
+     * New version -> [下载更新] [去项目页面] [稍后]; already latest ->
+     * current version + latest notes + project page entry.
+     */
+    private void showUpdateSheet(UpdateCheck.Release rel) {
+        boolean newer = UpdateCheck.isNewer(rel.version, currentVersion());
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        String head = newer
+                ? (en() ? "New version v" + rel.version + " available"
+                        : "发现新版 v" + rel.version)
+                : (en() ? "Already on the latest version"
+                        : "已是最新版");
+        body.addView(text(head, 17, cText(), true));
+        StringBuilder meta = new StringBuilder();
+        meta.append(en() ? "Current v" : "当前 v").append(currentVersion())
+                .append(" · ").append(SingBoxManager.FLAVOR)
+                .append(en() ? " build" : "版");
+        meta.append(en() ? "\nLatest v" : "\n最新 v").append(rel.version);
+        String pub = formatPublished(rel.publishedAt);
+        if (!pub.isEmpty()) {
+            meta.append(en() ? " · published " : " · 发布于 ").append(pub);
+        }
+        if (newer && rel.assetSize > 0) {
+            meta.append(en() ? "\nDownload " : "\n下载包 ")
+                    .append(formatSize(rel.assetSize));
+        }
+        TextView metaTv = text(meta.toString(), 13, cMuted(), false);
+        metaTv.setPadding(0, dp(6), 0, dp(4));
+        body.addView(metaTv);
+        body.addView(label(en() ? "—— Release notes" : "—— 更新说明"));
+        TextView notes = text(rel.notes.isEmpty()
+                ? (en() ? "(no notes)" : "（无更新说明）") : rel.notes,
+                13, cText(), false);
+        notes.setLineSpacing(0, 1.3f);
+        notes.setTextIsSelectable(true);
+        notes.setPadding(dp(2), dp(4), dp(2), dp(8));
+        body.addView(notes);
+        if (newer && rel.assetUrl.isEmpty()) {
+            body.addView(tipText(en()
+                    ? "No matching APK asset in this release; "
+                            + "download from the project page."
+                    : "该 Release 没有匹配当前版本的 APK，请去项目页面下载。"));
+        }
+        SheetAction primary = () -> {
+            if (newer && !rel.assetUrl.isEmpty()) {
+                downloadAndInstall(rel);
+            } else {
+                openExternal(rel.htmlUrl);
+            }
+            return true;
+        };
+        showFormSheet(t("menu_update"), "github.com/HuaienYao/Persona",
+                body, true,
+                newer && !rel.assetUrl.isEmpty()
+                        ? (en() ? "Download update" : "下载更新")
+                        : (en() ? "Project page" : "去项目页面"),
+                cAccent(), primary,
+                newer && !rel.assetUrl.isEmpty()
+                        ? (en() ? "Project page" : "去项目页面") : null,
+                () -> { openExternal(rel.htmlUrl); return true; },
+                en() ? "Later" : "稍后");
+    }
+
+    /** In-app APK download (direct) with progress, then install. */
+    private void downloadAndInstall(UpdateCheck.Release rel) {
+        if (!UpdateCheck.isOfficialAssetUrl(rel.assetUrl)) {
+            toast(en() ? "Refusing non-official download URL"
+                    : "下载地址不是官方仓库，已拒绝");
+            return;
+        }
+        if (updateDownloading) return;
+        updateDownloading = true;
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        TextView status = text(en()
+                ? "Downloading v" + rel.version + " (" + rel.assetName + ")…"
+                : "正在下载 v" + rel.version + "（" + rel.assetName + "）…",
+                14, cText(), false);
+        body.addView(status);
+        ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.setProgressTintList(ColorStateList.valueOf(cAccent()));
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        barLp.setMargins(0, dp(14), 0, dp(6));
+        body.addView(bar, barLp);
+        TextView pct = text("0%", 13, cMuted(), false);
+        body.addView(pct);
+        body.addView(tipText(en()
+                ? "Direct download from the official GitHub release; "
+                        + "installing keeps all account data."
+                : "直连官方 GitHub Release 下载；覆盖安装保留全部账号数据。"));
+        SheetForm[] form = new SheetForm[1];
+        form[0] = showFormSheet(t("menu_update"), null, body, false,
+                null, cAccent(), null, null, null,
+                en() ? "Hide" : "后台下载");
+        new Thread(() -> {
+            String error = null;
+            File out = null;
+            HttpURLConnection c = null;
+            try {
+                File dir = new File(getCacheDir(), "share");
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+                out = new File(dir, "persona-update.apk");
+                c = (HttpURLConnection) new URL(rel.assetUrl)
+                        .openConnection(Proxy.NO_PROXY);
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", "Persona-Android");
+                int code = c.getResponseCode();
+                if (code != 200) {
+                    throw new java.io.IOException("HTTP " + code);
+                }
+                long total = c.getContentLengthLong();
+                if (total <= 0) total = rel.assetSize;
+                long done = 0;
+                try (InputStream in = c.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(out)) {
+                    byte[] b = new byte[16384];
+                    int n;
+                    while ((n = in.read(b)) > 0) {
+                        fos.write(b, 0, n);
+                        done += n;
+                        if (total > 0) {
+                            final int p = (int) Math.min(100,
+                                    done * 100 / total);
+                            final long fd = done;
+                            final long ft = total;
+                            runOnUiThread(() -> {
+                                bar.setProgress(p);
+                                pct.setText(p + "% · " + formatSize(fd)
+                                        + " / " + formatSize(ft));
+                            });
+                        }
+                    }
+                }
+                if (rel.assetSize > 0 && out.length() != rel.assetSize) {
+                    throw new java.io.IOException(en()
+                            ? "Download incomplete (" + out.length()
+                                    + "/" + rel.assetSize + ")"
+                            : "下载不完整（" + out.length() + "/"
+                                    + rel.assetSize + "）");
+                }
+            } catch (Exception e) {
+                error = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            final String fe = error;
+            final File fOut = out;
+            runOnUiThread(() -> {
+                updateDownloading = false;
+                if (form[0] != null && form[0].dialog != null) {
+                    form[0].dialog.dismiss();
+                }
+                if (fe != null) {
+                    toast(en() ? "Download failed (direct): " + fe
+                            : "下载失败（直连）：" + fe);
+                } else {
+                    installApk(fOut);
+                }
+            });
+        }, "update-download").start();
+    }
+
+    private void installApk(File apk) {
+        if (Build.VERSION.SDK_INT >= 26
+                && !getPackageManager().canRequestPackageInstalls()) {
+            confirmSheet(en() ? "Allow installing updates" : "允许安装更新",
+                    en() ? "Android needs \"install unknown apps\" "
+                                    + "permission for Persona to install "
+                                    + "the downloaded update. Grant it, "
+                                    + "then tap Download update again."
+                            : "安卓需要先允许千面「安装未知应用」，"
+                                    + "才能安装下载好的更新包。"
+                                    + "授权后回来再点一次「下载更新」。",
+                    en() ? "Open settings" : "去授权", false, () -> {
+                        try {
+                            Intent i = new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                        } catch (Exception e) {
+                            toast(en() ? "Open system settings manually"
+                                    : "请到系统设置里手动授权");
+                        }
+                    });
+            return;
+        }
+        try {
+            Uri uri = Uri.parse("content://com.hirosi.fpbrowser.share/"
+                    + apk.getName());
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri,
+                    "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            toast(en() ? "Could not open installer: " + e.getMessage()
+                    : "无法拉起安装器：" + e.getMessage());
+        }
+    }
+
     private void showAbout() {
         String msg = en()
-                ? "千面 Persona v0.5.3 (Qianmian · " + SingBoxManager.FLAVOR + " build)\n"
+                ? "千面 Persona v" + currentVersion() + " (Qianmian · " + SingBoxManager.FLAVOR + " build)\n"
                         + "A distinct face for every account.\n"
                         + SingBoxManager.version() + "\n\n"
                         + "· Unlimited accounts, each isolated in its own profile; "
@@ -5435,7 +5928,7 @@ public class MainActivity extends Activity {
                         + "· Each environment still needs its own clean proxy IP; "
                         + "proxy failure never falls back to direct.\n"
                         + "· WebRTC is disabled to prevent real-IP leaks."
-                : "千面 Persona v0.5.3（Qianmian · " + SingBoxManager.FLAVOR + "版）\n"
+                : "千面 Persona v" + currentVersion() + "（Qianmian · " + SingBoxManager.FLAVOR + "版）\n"
                         + "千人千面：每个账号一张独立的脸。\n"
                         + SingBoxManager.version() + "\n\n"
                         + "· 不限账号，每账号独立 Profile 隔离；保活池默认 3 个同时在线（可调 1-5）。\n"
