@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-千面 Persona（电脑版 v0.5.1，Qianmian）
+千面 Persona（电脑版 v0.5.2，Qianmian）
 
 用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 为每个账号创建一个相互隔离的浏览器环境：
@@ -37,7 +37,7 @@ import cloudsync  # noqa: E402
 import nodeparse  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 DEFAULT_CHROME_MAJOR = 156
 
 
@@ -784,6 +784,12 @@ def profile_list_label(profile):
     tag = (profile.get("platform_tag") or "").strip()
     if tag:
         label += f" [{tag}]"
+    group = (profile.get("group") or "").strip()
+    if group:
+        label += f" 〈{group}〉"
+    note = (profile.get("notes") or "").strip()
+    if note:
+        label += f" · {note}"
     label += approval_badge(profile)
     if quota_effective_remaining(profile) is not None \
             or _quota_num(profile, "quota_total") >= 0:
@@ -798,6 +804,84 @@ def profile_matches_platform(profile, platform_filter):
     if platform_filter == "其他":
         return tag not in PLATFORM_PRESETS
     return tag == platform_filter
+
+
+def profile_matches_group(profile, group_filter):
+    """group_filter: None/'全部' = all; '' = ungrouped; else exact label."""
+    if group_filter is None or group_filter == "全部":
+        return True
+    return (profile.get("group") or "").strip() == group_filter.strip()
+
+
+def group_counts(profiles):
+    counts = {}
+    for p in profiles:
+        g = (p.get("group") or "").strip()
+        if g:
+            counts[g] = counts.get(g, 0) + 1
+    return counts
+
+
+def normalize_cookie_domain(domain):
+    d = (domain or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if d.startswith(prefix):
+            d = d[len(prefix):]
+    d = d.split("/")[0].split(":")[0]
+    return d
+
+
+def parse_cookie_import(text, default_domain=""):
+    """Parse pasted cookies (header string or EditThisCookie JSON array)
+    into pending_cookies items [{url, cookie}] for extension injection.
+    Cookies are login credentials: store only locally / encrypted sync."""
+    s = (text or "").strip()
+    if not s:
+        raise ValueError("请先粘贴 Cookie 内容")
+    default_domain = normalize_cookie_domain(default_domain)
+    items = []  # (name, value, domain, path, secure)
+    if s[0] in "[{":
+        try:
+            data = json.loads(s)
+        except ValueError as e:
+            raise ValueError(f"JSON 解析失败：{e}")
+        if isinstance(data, dict):
+            data = data.get("cookies") or [data]
+        for i, o in enumerate(data):
+            if not isinstance(o, dict):
+                continue
+            name = str(o.get("name") or "").strip()
+            if not name:
+                continue
+            domain = normalize_cookie_domain(o.get("domain")) or default_domain
+            if not domain:
+                raise ValueError(f"第 {i + 1} 条 Cookie 没有域名，请填写域名")
+            items.append((name, str(o.get("value") or ""), domain,
+                          str(o.get("path") or "/"),
+                          bool(o.get("secure", True))))
+    else:
+        if not default_domain:
+            raise ValueError("Cookie 头字符串没有域名信息，请填写域名（如 muse.ai）")
+        attrs = {"path", "domain", "expires", "max-age", "secure",
+                 "httponly", "samesite"}
+        for part in s.split(";"):
+            part = part.strip()
+            if "=" not in part:
+                continue
+            name, value = part.split("=", 1)
+            name = name.strip()
+            if not name or name.lower() in attrs:
+                continue
+            items.append((name, value.strip(), default_domain, "/", True))
+    if not items:
+        raise ValueError("没解析到 Cookie，应为 name=value; ... 或 JSON 数组")
+    by_url = {}
+    for name, value, domain, path, secure in items:
+        host = domain[1:] if domain.startswith(".") else domain
+        url = f"https://{host}{path if path.startswith('/') else '/'}"
+        by_url.setdefault(url, []).append(f"{name}={value}")
+    return [{"url": url, "cookie": "; ".join(pairs)}
+            for url, pairs in by_url.items()]
 
 
 def sorted_profiles(profiles):
@@ -991,7 +1075,15 @@ class Store:
     def create(self, name, region_id="us-east", os_kind="windows",
                proxy_text="", start_url="", chrome_major=None,
                notes="", browser_path=None, platform_tag=DEFAULT_PLATFORM,
-               home_url=None, pinned=False):
+               home_url=None, pinned=False, timezone="", language="", group=""):
+        # 创建时定型环境要素：地区预设成套，时区/语言可单独覆盖，
+        # 校验不过直接报错、不创建（首次打开前就生效）
+        timezone = (timezone or "").strip()
+        language = (language or "").strip()
+        if timezone and not is_valid_timezone(timezone):
+            raise ValueError(f"时区不合法，请输入 IANA 时区名，如 Asia/Tokyo（收到: {timezone}）")
+        if language and not is_valid_language(language):
+            raise ValueError(f"语言格式不对，如 ja-JP / en-US / zh-CN（收到: {language}）")
         name = (name or "").strip() or f"环境-{len(self.profiles) + 1}"
         if any(p["name"] == name for p in self.profiles):
             raise ValueError(f"已经有叫「{name}」的环境了，换个名字")
@@ -1022,12 +1114,24 @@ class Store:
                             if (platform_tag or "").strip() == "Muse"
                             else ""),
             "pinned": bool(pinned),
+            "group": (group or "").strip(),
             "fingerprint": make_fingerprint(
                 os_kind, region_id,
                 chrome_major or DEFAULT_CHROME_MAJOR,
                 chrome_version=(detect_browser_version(browser_path)
                                 if chrome_major is None else None)),
         }
+        if timezone or language:
+            fp = profile["fingerprint"]
+            if timezone:
+                fp["timezone"] = timezone
+            if language and language != fp["language"]:
+                fp["language"] = language
+                fp["languages"] = languages_for(language)
+            for r in REGIONS:
+                if r["timezone"] == fp["timezone"] and r["language"] == fp["language"]:
+                    fp["region"] = r["id"]
+                    break
         self.profiles.append(profile)
         self.save()
         return profile
@@ -1805,6 +1909,19 @@ def cli(argv):
     c.add_argument("--home-url", default=None,
                    help="账号主页 URL（不填按平台预设自动填）")
     c.add_argument("--pinned", action="store_true", help="置顶该账号")
+    c.add_argument("--timezone", default="",
+                   help="创建时定型时区（IANA 名，可空=按地区预设）")
+    c.add_argument("--language", default="",
+                   help="创建时定型语言（如 ja-JP，可空=按地区预设）")
+    c.add_argument("--group", default="", help="自定义分组（自由输入）")
+    c.add_argument("--note", default="", help="备注")
+    ic = sub.add_parser("import-cookies",
+                        help="导入 Cookie（头字符串或 EditThisCookie JSON）")
+    ic.add_argument("profile")
+    ic.add_argument("--domain", default="",
+                    help="域名（可空，默认平台域名）")
+    ic.add_argument("--file", default="",
+                    help="从文件读 Cookie 内容（不填则从标准输入读）")
     for name in ("show", "delete"):
         p = sub.add_parser(name)
         p.add_argument("profile")
@@ -1906,9 +2023,31 @@ def cli(argv):
                              args.url, args.chrome_major,
                              browser_path=args.browser_path,
                              platform_tag=args.platform,
-                             home_url=args.home_url, pinned=args.pinned)
+                             home_url=args.home_url, pinned=args.pinned,
+                             timezone=args.timezone, language=args.language,
+                             group=args.group, notes=args.note)
             build_extension(store, p)
             print("已创建:\n" + profile_summary(p))
+        elif args.cmd == "import-cookies":
+            p = store.get(args.profile)
+            if not p:
+                raise ValueError(f"找不到环境: {args.profile}")
+            text = (Path(args.file).read_text(encoding="utf-8")
+                    if args.file else sys.stdin.read())
+            from urllib.parse import urlparse
+            domain = args.domain or (
+                urlparse(p.get("home_url") or "").hostname or "")
+            pending = parse_cookie_import(text, domain)
+            urls = {item["url"] for item in pending}
+            p["pending_cookies"] = [
+                i for i in (p.get("pending_cookies") or [])
+                if i.get("url") not in urls] + pending
+            p["updated_at"] = syncformat.now_ms()
+            store.save()
+            build_extension(store, p)
+            count = sum(len(i["cookie"].split(";")) for i in pending)
+            print(f"已导入 {count} 条 Cookie 到「{p['name']}」，"
+                  "启动该环境即登录态。")
         elif args.cmd == "show":
             p = store.get(args.profile)
             if not p:
@@ -2364,12 +2503,17 @@ def run_gui(data_root=None, browser_path=None):
         value=browser_path or config.get("browser_path") or find_browser() or "")
     name_var = tk.StringVar()
     region_var = tk.StringVar(value=region_labels[0])
+    tz_var = tk.StringVar(value=REGIONS[0]["timezone"])
+    lang_var = tk.StringVar(value=REGIONS[0]["language"])
     os_var = tk.StringVar(value="Windows")
     proxy_var = tk.StringVar()
     url_var = tk.StringVar()
     platform_var = tk.StringVar(value=DEFAULT_PLATFORM)
     home_var = tk.StringVar(value=PLATFORM_PRESETS[DEFAULT_PLATFORM])
     pinned_var = tk.BooleanVar(value=False)
+    group_var = tk.StringVar()
+    note_var = tk.StringVar()
+    group_filter_var = tk.StringVar(value="全部")
     filter_var = tk.StringVar(value="全部")
     status_var = tk.StringVar(value=tr("status_default"))
 
@@ -2401,6 +2545,10 @@ def run_gui(data_root=None, browser_path=None):
                                 values=PLATFORM_FILTERS, state="readonly",
                                 width=12)
     filter_combo.pack(anchor="w", pady=(2, 0))
+    group_filter_combo = ttk.Combobox(
+        left, textvariable=group_filter_var, values=["全部"],
+        state="readonly", width=12)
+    group_filter_combo.pack(anchor="w", pady=(2, 0))
     listbox = tk.Listbox(left, width=38, exportselection=False)
     listbox.pack(fill="y", expand=True, pady=4)
     surface_widgets.append(listbox)
@@ -2411,15 +2559,21 @@ def run_gui(data_root=None, browser_path=None):
     form.pack(fill="x")
     platform_combo = ttk.Combobox(
         form, textvariable=platform_var, values=list(PLATFORM_PRESETS))
+    region_combo = ttk.Combobox(
+        form, textvariable=region_var, values=region_labels, state="readonly")
     rows = [
         ("env_name", ttk.Entry(form, textvariable=name_var)),
         ("platform", platform_combo),
         ("home_url", ttk.Entry(form, textvariable=home_var)),
         ("pinned", reg(ttk.Checkbutton(form, variable=pinned_var),
                        "pinned_account")),
-        ("region",
-         ttk.Combobox(form, textvariable=region_var, values=region_labels,
-                      state="readonly")),
+        ("group", ttk.Combobox(form, textvariable=group_var, values=[])),
+        ("note", ttk.Entry(form, textvariable=note_var)),
+        ("region", region_combo),
+        ("timezone",
+         ttk.Combobox(form, textvariable=tz_var, values=COMMON_TIMEZONES)),
+        ("language",
+         ttk.Combobox(form, textvariable=lang_var, values=COMMON_LANGUAGES)),
         ("os",
          ttk.Combobox(form, textvariable=os_var, values=["Windows", "macOS"],
                       state="readonly")),
@@ -2441,6 +2595,13 @@ def run_gui(data_root=None, browser_path=None):
         if preset:
             home_var.set(preset)
 
+    def apply_region_choice(_event=None):
+        region = REGION_BY_ID.get(label_to_region.get(region_var.get(), ""))
+        if region:
+            tz_var.set(region["timezone"])
+            lang_var.set(region["language"])
+
+    region_combo.bind("<<ComboboxSelected>>", apply_region_choice)
     platform_combo.bind("<<ComboboxSelected>>", apply_platform_preset)
     platform_combo.bind("<FocusOut>", apply_platform_preset)
 
@@ -2459,9 +2620,17 @@ def run_gui(data_root=None, browser_path=None):
 
     def refresh(select_id=None):
         displayed.clear()
+        groups = group_counts(store.profiles)
+        group_filter_combo.configure(
+            values=["全部"] + list(groups) + (["未分组"] if any(
+                not (p.get("group") or "").strip()
+                for p in store.profiles) else []))
+        gf = group_filter_var.get()
+        gf = "" if gf == "未分组" else gf
         displayed.extend(
             p for p in sorted_profiles(store.profiles)
-            if profile_matches_platform(p, filter_var.get()))
+            if profile_matches_platform(p, filter_var.get())
+            and profile_matches_group(p, gf))
         listbox.delete(0, "end")
         for p in displayed:
             listbox.insert("end", profile_list_label(p))
@@ -2482,6 +2651,7 @@ def run_gui(data_root=None, browser_path=None):
         refresh(cur["id"] if cur else None)
 
     filter_combo.bind("<<ComboboxSelected>>", on_filter_change)
+    group_filter_combo.bind("<<ComboboxSelected>>", on_filter_change)
 
     def show_profile(p):
         ensure_account_fields(p)
@@ -2489,8 +2659,12 @@ def run_gui(data_root=None, browser_path=None):
         platform_var.set(p.get("platform_tag") or "")
         home_var.set(p.get("home_url") or "")
         pinned_var.set(bool(p.get("pinned")))
+        group_var.set(p.get("group") or "")
+        note_var.set(p.get("notes") or "")
         fp = p["fingerprint"]
         region_var.set(REGION_BY_ID.get(fp["region"], REGIONS[0])["label"])
+        tz_var.set(fp.get("timezone", ""))
+        lang_var.set(fp.get("language", ""))
         os_var.set("macOS" if fp["os"] == "macos" else "Windows")
         proxy_var.set(p.get("proxy_node") or proxy_to_text(p.get("proxy")))
         url_var.set(p.get("start_url") or "")
@@ -2512,7 +2686,11 @@ def run_gui(data_root=None, browser_path=None):
             "platform": platform_var.get().strip(),
             "home_url": home_var.get().strip(),
             "pinned": bool(pinned_var.get()),
+            "group": group_var.get().strip(),
+            "note": note_var.get().strip(),
             "region": label_to_region[region_var.get()],
+            "timezone": tz_var.get().strip(),
+            "language": lang_var.get().strip(),
             "os": "macos" if os_var.get() == "macOS" else "windows",
             "proxy": proxy_var.get().strip(),
             "url": url_var.get().strip(),
@@ -2527,15 +2705,24 @@ def run_gui(data_root=None, browser_path=None):
         return wrapped
 
     @guard
-    def create_profile():
+    def create_profile(open_browser=False):
+        # 仅创建：停留在列表，先配好代理/要素再首次打开；
+        # 创建并打开：建好立刻启动。要素在创建时定型。
         v = form_values()
         p = store.create(v["name"], v["region"], v["os"], v["proxy"], v["url"],
                          browser_path=browser_var.get().strip() or None,
                          platform_tag=v["platform"], home_url=v["home_url"],
-                         pinned=v["pinned"])
+                         pinned=v["pinned"], timezone=v["timezone"],
+                         language=v["language"], group=v["group"],
+                         notes=v["note"])
         build_extension(store, p)
         refresh(p["id"])
-        status_var.set(f"已新建环境「{p['name']}」，点「启动环境」打开。")
+        if open_browser:
+            save_config()
+            launch(store, p, browser_var.get().strip() or None)
+            status_var.set(f"已新建并打开「{p['name']}」。")
+        else:
+            status_var.set(f"已创建「{p['name']}」，未打开。配好代理/要素后点「启动环境」首次登录。")
 
     @guard
     def save_profile():
@@ -2567,6 +2754,12 @@ def run_gui(data_root=None, browser_path=None):
                 "language": p["fingerprint"]["language"],
                 "languages": p["fingerprint"]["languages"],
             })
+        if (v["timezone"] and v["timezone"] != p["fingerprint"]["timezone"]) or \
+                (v["language"] and v["language"] != p["fingerprint"]["language"]):
+            apply_custom_identity(p, {
+                "timezone": v["timezone"] or p["fingerprint"]["timezone"],
+                "language": v["language"] or p["fingerprint"]["language"],
+            })
         p["name"] = v["name"]
         p["platform_tag"] = v["platform"]
         p["home_url"] = v["home_url"]
@@ -2574,6 +2767,8 @@ def run_gui(data_root=None, browser_path=None):
         if preset_q is not None:
             p["quota_url"] = preset_q
         p["pinned"] = v["pinned"]
+        p["group"] = v["group"]
+        p["notes"] = v["note"]
         p["proxy"], p["proxy_node"] = parse_proxy_or_node(v["proxy"])
         p["start_url"] = v["url"]
         p["updated_at"] = syncformat.now_ms()
@@ -3181,6 +3376,57 @@ def run_gui(data_root=None, browser_path=None):
             side="left", padx=(0, 8))
         ttk.Button(btns, text="取消", command=win.destroy).pack(side="left")
 
+    @guard
+    def cookie_import_dialog():
+        p = selected()
+        if not p:
+            raise ValueError("先在左边选一个环境（新建时先点「仅创建」）")
+        win = tk.Toplevel(root)
+        win.title(f"导入 Cookie · {p['name']}")
+        win.geometry("560x420")
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="粘贴 Cookie 头（name=value; ...）或 "
+                              "EditThisCookie 导出的 JSON 数组").pack(anchor="w")
+        text = tk.Text(frame, height=10, wrap="word")
+        text.pack(fill="both", expand=True, pady=(4, 8))
+        row = ttk.Frame(frame)
+        row.pack(fill="x")
+        ttk.Label(row, text="域名（可空，默认平台域名）").pack(side="left")
+        from urllib.parse import urlparse
+        default_domain = urlparse(p.get("home_url") or "").hostname or ""
+        domain_var = tk.StringVar(value=default_domain)
+        ttk.Entry(row, textvariable=domain_var).pack(
+            side="left", fill="x", expand=True, padx=(6, 0))
+        ttk.Label(frame, text="⚠ Cookie 等同登录凭证，只存本机与加密同步，"
+                              "不要发给任何人。导入后下次启动该环境即登录态。",
+                  wraplength=520).pack(anchor="w", pady=(8, 0))
+
+        def do_import():
+            try:
+                pending = parse_cookie_import(
+                    text.get("1.0", "end"), domain_var.get())
+            except ValueError as e:
+                messagebox.showerror("导入失败", str(e), parent=win)
+                return
+            existing = p.get("pending_cookies") or []
+            urls = {item["url"] for item in pending}
+            p["pending_cookies"] = [i for i in existing
+                                    if i.get("url") not in urls] + pending
+            p["updated_at"] = syncformat.now_ms()
+            store.save()
+            build_extension(store, p)
+            count = sum(len(i["cookie"].split(";")) for i in pending)
+            status_var.set(f"已导入 {count} 条 Cookie 到「{p['name']}」，"
+                           "启动该环境即登录态。")
+            win.destroy()
+
+        btns = ttk.Frame(frame, padding=(0, 10, 0, 0))
+        btns.pack(fill="x")
+        ttk.Button(btns, text="导入", command=do_import).pack(
+            side="left", padx=(0, 8))
+        ttk.Button(btns, text="取消", command=win.destroy).pack(side="left")
+
     def quota_dashboard():
         win = tk.Toplevel(root)
         win.title("额度看板")
@@ -3514,7 +3760,8 @@ def run_gui(data_root=None, browser_path=None):
     buttons = ttk.Frame(right)
     buttons.pack(fill="x", pady=(10, 0))
     button_rows = [
-        [("btn_create", create_profile),
+        [("btn_create_open", lambda: create_profile(True)),
+         ("btn_create", create_profile),
          ("btn_save", save_profile),
          ("btn_custom", custom_identity_dialog),
          ("btn_launch", lambda: do_launch()),
@@ -3522,7 +3769,8 @@ def run_gui(data_root=None, browser_path=None):
          ("btn_copy", copy_profile),
          ("btn_regen", regen_fingerprint),
          ("btn_delete", delete_profile)],
-        [("btn_quota", quota_dashboard),
+        [("btn_cookie", cookie_import_dialog),
+         ("btn_quota", quota_dashboard),
          ("btn_groups", groups_dialog),
          ("btn_export", export_sync),
          ("btn_import", import_sync),

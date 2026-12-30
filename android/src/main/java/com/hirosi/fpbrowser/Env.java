@@ -56,6 +56,7 @@ public class Env {
 
     // ---- 叠号式 account fields (v0.3.0, sync "account" object) ----
     public String platformTag = "";   // Muse / Gemini / ChatGPT / custom
+    public String group = "";         // user-defined group label (free text)
     public String homeUrl = "";       // account home, opened on switch if set
     public boolean pinned = false;
     public long lastActiveAt = 0;
@@ -232,6 +233,35 @@ public class Env {
         languages = r[3];
         timezone = r[4];
         touch();
+    }
+
+    /**
+     * Apply the environment choices made in the new-account sheet, once, at
+     * creation time (before the account ever opens a page). regionIndex /
+     * deviceIndex of -1 keep the random identity; empty timezone/language
+     * keep whatever the region preset (or random identity) set, non-empty
+     * values override individually. Returns an error message when a manual
+     * timezone/language is invalid (nothing is applied then), else null.
+     */
+    public String applyCreateChoices(int regionIndex, String timezone,
+                                     String language, int deviceIndex) {
+        String tz = timezone == null ? "" : timezone.trim();
+        String lang = language == null ? "" : language.trim();
+        if (!tz.isEmpty() && !isValidTimezone(tz)) {
+            return "时区不合法，请输入 IANA 时区名，如 Asia/Tokyo";
+        }
+        if (!lang.isEmpty() && !isValidLanguage(lang)) {
+            return "语言格式不对，如 ja-JP / en-US / zh-CN";
+        }
+        if (regionIndex >= 0) applyRegionPreset(regionIndex);
+        if (!tz.isEmpty()) this.timezone = tz;
+        if (!lang.isEmpty() && !lang.equals(this.language)) {
+            this.language = lang;
+            this.languages = languagesFor(lang);
+        }
+        if (deviceIndex >= 0) applyDeviceTemplate(deviceIndex);
+        touch();
+        return null;
     }
 
     /** Index of the preset matching current language+timezone, or -1. */
@@ -435,6 +465,7 @@ public class Env {
         o.put("lastUrl", lastUrl);
         JSONObject acc = new JSONObject();
         acc.put("platformTag", platformTag);
+        acc.put("group", group);
         acc.put("homeUrl", homeUrl);
         acc.put("pinned", pinned);
         acc.put("lastActiveAt", lastActiveAt);
@@ -520,6 +551,7 @@ public class Env {
         JSONObject acc = o.optJSONObject("account");
         if (acc != null) {
             e.platformTag = acc.optString("platformTag", "");
+            e.group = acc.optString("group", "");
             e.homeUrl = acc.optString("homeUrl", "");
             e.pinned = acc.optBoolean("pinned", false);
             e.lastActiveAt = acc.optLong("lastActiveAt", 0);

@@ -27,12 +27,12 @@ class StringsAlignmentTest(unittest.TestCase):
                 self.assertTrue(text.strip(), f"{lang}:{key}")
 
     def test_t_lookup_and_format(self):
-        self.assertEqual(appearance.t("zh", "btn_create"), "新建环境")
-        self.assertEqual(appearance.t("en", "btn_create"), "New Environment")
+        self.assertEqual(appearance.t("zh", "btn_create"), "仅创建")
+        self.assertEqual(appearance.t("en", "btn_create"), "Create only")
         self.assertIn("3", appearance.t("en", "sync_uploaded", envs=3,
                                         groups=1, time="now"))
         # 未知语言回退中文，未知键返回键名
-        self.assertEqual(appearance.t("fr", "btn_create"), "新建环境")
+        self.assertEqual(appearance.t("fr", "btn_create"), "仅创建")
         self.assertEqual(appearance.t("en", "no_such_key"), "no_such_key")
 
 

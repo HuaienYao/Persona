@@ -34,7 +34,7 @@ class AccountSyncTest(unittest.TestCase):
             quota_threshold=10, quota_api_path="/api/usage", approval_pending_at=1735689600000)
         env = syncformat.profile_to_sync_env(p)
         self.assertEqual(env["account"], {
-            "platformTag": "Gemini",
+            "platformTag": "Gemini", "group": "",
             "homeUrl": "https://gemini.google.com/",
             "pinned": True, "lastActiveAt": 1735689600000,
             "quotaRemaining": 30, "quotaUsed": 70, "quotaTotal": 100,
@@ -282,6 +282,64 @@ class StoreAccountTest(unittest.TestCase):
             self.assertEqual(p["quota_unit"], "%")
             self.assertEqual(p["quota_remaining"], -1)
             self.assertFalse(p["pinned"])
+
+    def test_create_env_choices_fixed_at_creation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = app.Store(tmp)
+            # region preset aligns tz+language as a set
+            p = store.create("日本号", "jp", "windows", chrome_major=131)
+            self.assertEqual(p["fingerprint"]["timezone"], "Asia/Tokyo")
+            self.assertEqual(p["fingerprint"]["language"], "ja-JP")
+            # manual tz/language override the preset at creation
+            q = store.create("覆盖号", "jp", "windows", chrome_major=131,
+                             timezone="Asia/Seoul", language="en-US")
+            self.assertEqual(q["fingerprint"]["timezone"], "Asia/Seoul")
+            self.assertEqual(q["fingerprint"]["language"], "en-US")
+            self.assertEqual(q["fingerprint"]["languages"], ["en-US", "en"])
+            # invalid choices rejected, nothing created
+            with self.assertRaises(ValueError):
+                store.create("坏时区", "jp", "windows", chrome_major=131,
+                             timezone="Tokyo/Asia")
+            with self.assertRaises(ValueError):
+                store.create("坏语言", "jp", "windows", chrome_major=131,
+                             language="ja_JP!")
+            self.assertEqual(len(store.profiles), 2)
+
+    def test_group_note_and_cookie_import(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = app.Store(tmp)
+            p = store.create("甲", "jp", "windows", chrome_major=131,
+                             group="工作", notes="主力号")
+            q = store.create("乙", "jp", "windows", chrome_major=131)
+            self.assertEqual(p["group"], "工作")
+            self.assertEqual(p["notes"], "主力号")
+            self.assertEqual(app.group_counts(store.profiles), {"工作": 1})
+            self.assertTrue(app.profile_matches_group(p, "工作"))
+            self.assertTrue(app.profile_matches_group(q, ""))
+            self.assertFalse(app.profile_matches_group(q, "工作"))
+            self.assertIn("〈工作〉", app.profile_list_label(p))
+            self.assertIn("主力号", app.profile_list_label(p))
+            # header string
+            pending = app.parse_cookie_import("sid=abc; theme=dark", "muse.ai")
+            self.assertEqual(pending[0]["url"], "https://muse.ai/")
+            self.assertIn("sid=abc", pending[0]["cookie"])
+            # EditThisCookie JSON
+            pending = app.parse_cookie_import(
+                '[{"name":"sid","value":"v","domain":".example.com",'
+                '"path":"/app","secure":true}]', "")
+            self.assertEqual(pending[0]["url"], "https://example.com/app")
+            with self.assertRaises(ValueError):
+                app.parse_cookie_import("a=1", "")
+            with self.assertRaises(ValueError):
+                app.parse_cookie_import("  ", "muse.ai")
+            # group sync roundtrip via syncformat
+            import syncformat
+            plain = syncformat.build_export(store.profiles)
+            back = [syncformat.sync_env_to_profile(e)
+                    for e in syncformat.parse_export(plain)]
+            by_name = {x["name"]: x for x in back}
+            self.assertEqual(by_name["甲"]["group"], "工作")
+            self.assertEqual(by_name["甲"]["notes"], "主力号")
 
     def test_create_other_platforms(self):
         with tempfile.TemporaryDirectory() as tmp:

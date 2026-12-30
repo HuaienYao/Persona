@@ -199,6 +199,43 @@ public final class Strings {
         put("new_account_tip", "默认 Muse 预设，首页自动填好。Gemini/ChatGPT 登录风控较严：一号一环境一 IP，不要频繁切换出口。",
                 "Muse preset by default, home page prefilled. Gemini/ChatGPT are stricter: one account, one environment, one IP — don't switch egress often.");
         put("create_open", "创建并打开", "Create & open");
+        put("create_only", "仅创建", "Create only");
+        put("created_only_toast", "已创建「%s」，未打开。配好代理/要素后再点开首次登录。",
+                "Created “%s” without opening it. Finish proxy/environment setup, then open it to log in.");
+        put("env_choices", "环境要素（可选，不选则随机）",
+                "Environment (optional; random if unset)");
+        put("env_choices_tip", "创建时一次性定型，首次打开前就生效；地区预设成套对齐时区+语言，也可单独改时区/语言。时区语言要和代理 IP 所在地一致。",
+                "Fixed at creation, before the first page opens. A region preset aligns timezone + language; you can also override each. Keep them aligned with the proxy IP location.");
+        put("region_random", "地区：随机", "Region: random");
+        put("device_random", "机型：随机", "Device: random");
+        put("tz_optional_hint", "时区（可空，如 Asia/Tokyo）",
+                "Timezone (optional, e.g. Asia/Tokyo)");
+        put("lang_optional_hint", "语言（可空，如 ja-JP）",
+                "Language (optional, e.g. ja-JP)");
+        put("group_label", "分组（可选）", "Group (optional)");
+        put("group_hint", "分组名，如 工作 / 个人（可自由输入）",
+                "Group name, e.g. Work / Personal");
+        put("note_label", "备注（可选）", "Note (optional)");
+        put("note_optional_hint", "备注，如用途/邮箱提示",
+                "Note, e.g. purpose / email hint");
+        put("all_groups", "全部分组", "All groups");
+        put("ungrouped", "未分组", "Ungrouped");
+        put("cookie_import_optional", "导入 Cookie（可选，导入后即登录态）",
+                "Import cookies (optional; logged in on open)");
+        put("cookie_import_label", "Cookie 内容", "Cookie content");
+        put("cookie_import_hint", "粘贴 Cookie 头（name=value; ...）或 EditThisCookie 导出的 JSON 数组",
+                "Paste a Cookie header (name=value; …) or EditThisCookie JSON array");
+        put("cookie_domain_label", "域名", "Domain");
+        put("cookie_domain_hint", "域名（可空，默认平台域名，如 muse.ai）",
+                "Domain (optional; platform domain by default, e.g. muse.ai)");
+        put("cookie_import_tip", "支持两种格式：Cookie 头字符串、EditThisCookie/Cookie-Editor 的 JSON 数组。⚠ Cookie 等同登录凭证，只存本机与加密同步，不要发给任何人。",
+                "Two formats: Cookie header string, or EditThisCookie/Cookie-Editor JSON array. ⚠ Cookies are login credentials — stored only locally and in encrypted sync; never share them.");
+        put("cookie_import_btn", "导入 Cookie", "Import cookies");
+        put("cookie_import_sub", "粘贴 Cookie 头或 JSON，打开即登录态",
+                "Paste a Cookie header or JSON; logged in on open");
+        put("cookie_import_title", "导入 Cookie · %s", "Import cookies · %s");
+        put("cookie_imported_toast", "已导入 %s 条 Cookie，打开账号即登录态",
+                "Imported %s cookies; open the account to use the session");
         put("clipboard_empty", "剪贴板是空的", "Clipboard is empty");
         put("pasted", "已粘贴", "Pasted");
 

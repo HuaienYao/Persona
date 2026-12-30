@@ -256,6 +256,7 @@ public final class AccountLogic {
         if (query == null || query.trim().isEmpty()) return true;
         String q = query.trim().toLowerCase(Locale.ROOT);
         return contains(e.name, q) || contains(e.note, q)
+                || contains(e.group, q)
                 || contains(e.platformTag, q) || contains(e.timezone, q)
                 || contains(e.language, q) || contains(e.model, q)
                 || contains(e.homeUrl, q);
@@ -274,15 +275,41 @@ public final class AccountLogic {
                 e.platformTag == null ? "" : e.platformTag.trim());
     }
 
+    /** groupFilter: null/"全部" = all; "" = ungrouped; else exact label. */
+    public static boolean matchesGroup(Env e, String groupFilter) {
+        if (groupFilter == null || "全部".equals(groupFilter)) return true;
+        String g = e.group == null ? "" : e.group.trim();
+        return groupFilter.trim().equals(g);
+    }
+
+    /** Distinct user groups with counts, first-seen order. */
+    public static Map<String, Integer> groupCounts(List<Env> envs) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (Env e : envs) {
+            String g = e.group == null ? "" : e.group.trim();
+            if (!g.isEmpty()) {
+                counts.put(g, counts.containsKey(g) ? counts.get(g) + 1 : 1);
+            }
+        }
+        return counts;
+    }
+
     public static final int SORT_RECENT = 0;
     public static final int SORT_NAME = 1;
 
     /** Pinned first, then recent-active (or name). Returns a new list. */
     public static List<Env> filterAndSort(List<Env> envs, String query,
                                           String platformFilter, int sortMode) {
+        return filterAndSort(envs, query, platformFilter, null, sortMode);
+    }
+
+    public static List<Env> filterAndSort(List<Env> envs, String query,
+                                          String platformFilter,
+                                          String groupFilter, int sortMode) {
         List<Env> out = new ArrayList<>();
         for (Env e : envs) {
-            if (matchesSearch(e, query) && matchesPlatform(e, platformFilter)) out.add(e);
+            if (matchesSearch(e, query) && matchesPlatform(e, platformFilter)
+                    && matchesGroup(e, groupFilter)) out.add(e);
         }
         Collections.sort(out, new Comparator<Env>() {
             @Override public int compare(Env a, Env b) {

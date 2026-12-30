@@ -107,6 +107,7 @@ def _seed_to_int(seed_hex):
 # (profile-side key, sync key, default) — quota numbers: -1 = not set.
 ACCOUNT_FIELDS = [
     ("platform_tag", "platformTag", ""),
+    ("group", "group", ""),
     ("home_url", "homeUrl", ""),
     ("pinned", "pinned", False),
     ("last_active_at", "lastActiveAt", 0),

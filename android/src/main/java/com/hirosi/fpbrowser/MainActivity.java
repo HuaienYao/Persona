@@ -34,6 +34,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.AdapterView;
+import android.widget.AutoCompleteTextView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -44,6 +45,7 @@ import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -144,6 +146,8 @@ public class MainActivity extends Activity {
     private TextView homeSubtitle;
     private EditText homeSearch;
     private LinearLayout homeChips;
+    private LinearLayout homeGroupChips;
+    private HorizontalScrollView homeGroupScroll;
     private TextView topTitle;
     private TextView topSubtitle;
     private TextView topAvatar;
@@ -442,7 +446,9 @@ public class MainActivity extends Activity {
     }
     private TextView chip(String t, int color, boolean filled) {
         TextView v = text(t, 11, filled ? Color.WHITE : color, true);
-        v.setPadding(dp(8), dp(3), dp(8), dp(3));
+        v.setSingleLine(true);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(10), dp(5), dp(10), dp(5));
         v.setBackground(rounded(filled ? color : cTile(),
                 filled ? 0 : cBorder(), 999));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1486,26 +1492,26 @@ public class MainActivity extends Activity {
         GradientDrawable headBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 new int[]{cBrand1(), cBrand2(), cBrand3()});
-        float hr = dp(28);
+        float hr = dp(22);
         headBg.setCornerRadii(new float[]{0, 0, 0, 0, hr, hr, hr, hr});
         homeHead.setBackground(headBg);
-        homeHead.setPadding(dp(22), dp(22), dp(22), dp(20));
+        homeHead.setPadding(dp(18), dp(14), dp(18), dp(12));
         homeHead.setElevation(dp(4));
         LinearLayout brandRow = new LinearLayout(this);
         brandRow.setOrientation(LinearLayout.HORIZONTAL);
         brandRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView brand = text("千面", 30, Color.WHITE, true);
+        TextView brand = text("千面", 24, Color.WHITE, true);
         brandRow.addView(brand);
-        TextView persona = text("PERSONA", 13, 0xCCFFFFFF, true);
+        TextView persona = text("PERSONA", 11, 0xCCFFFFFF, true);
         persona.setLetterSpacing(0.28f);
-        persona.setPadding(dp(12), dp(8), 0, 0);
+        persona.setPadding(dp(10), dp(5), 0, 0);
         brandRow.addView(persona);
         homeHead.addView(brandRow);
-        TextView slogan = text(t("slogan"), 12, 0xE6FFFFFF, false);
-        slogan.setPadding(0, dp(4), 0, 0);
+        TextView slogan = text(t("slogan"), 11, 0xE6FFFFFF, false);
+        slogan.setPadding(0, dp(2), 0, 0);
         homeHead.addView(slogan);
-        homeSubtitle = text("", 13, Color.WHITE, true);
-        homeSubtitle.setPadding(0, dp(14), 0, 0);
+        homeSubtitle = text("", 12, Color.WHITE, true);
+        homeSubtitle.setPadding(0, dp(8), 0, 0);
         homeHead.addView(homeSubtitle);
         homePage.addView(homeHead);
 
@@ -1516,11 +1522,11 @@ public class MainActivity extends Activity {
         homeSearch.setTextColor(cText());
         homeSearch.setHintTextColor(cMuted());
         homeSearch.setBackground(rounded(cCard(), cBorder(), 999));
-        homeSearch.setPadding(dp(18), dp(12), dp(18), dp(12));
+        homeSearch.setPadding(dp(18), dp(10), dp(18), dp(10));
         LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        searchLp.setMargins(dp(16), dp(10), dp(16), dp(4));
+        searchLp.setMargins(dp(16), dp(8), dp(16), dp(2));
         homeSearch.setLayoutParams(searchLp);
         homeSearch.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
@@ -1529,15 +1535,41 @@ public class MainActivity extends Activity {
         });
         homePage.addView(homeSearch);
 
+        // Filter row scrolls horizontally: 5 platform chips + sort chip
+        // overflow narrow screens and the last chip got squeezed into a
+        // blank vertical bar (v0.5.1 device screenshot).
         homeChips = new LinearLayout(this);
         homeChips.setOrientation(LinearLayout.HORIZONTAL);
-        homeChips.setPadding(dp(16), dp(8), dp(16), dp(2));
-        homePage.addView(homeChips);
+        homeChips.setGravity(Gravity.CENTER_VERTICAL);
+        homeChips.setPadding(dp(16), dp(6), dp(10), dp(2));
+        HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
+        chipsScroll.setHorizontalScrollBarEnabled(false);
+        chipsScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        chipsScroll.addView(homeChips, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        homePage.addView(chipsScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeGroupChips = new LinearLayout(this);
+        homeGroupChips.setOrientation(LinearLayout.HORIZONTAL);
+        homeGroupChips.setGravity(Gravity.CENTER_VERTICAL);
+        homeGroupChips.setPadding(dp(16), dp(2), dp(10), dp(2));
+        homeGroupScroll = new HorizontalScrollView(this);
+        homeGroupScroll.setHorizontalScrollBarEnabled(false);
+        homeGroupScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        homeGroupScroll.addView(homeGroupChips, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeGroupScroll.setVisibility(View.GONE);
+        homePage.addView(homeGroupScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
         ScrollView homeScroll = new ScrollView(this);
         homeCards = new LinearLayout(this);
         homeCards.setOrientation(LinearLayout.VERTICAL);
-        homeCards.setPadding(0, dp(4), 0, dp(96));
+        homeCards.setPadding(0, 0, 0, dp(96));
         homeScroll.addView(homeCards);
         homePage.addView(homeScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -1972,10 +2004,48 @@ public class MainActivity extends Activity {
             refreshHome();
         });
         homeChips.addView(sortChip);
+        // group filter row (only when user groups exist)
+        Map<String, Integer> groups = AccountLogic.groupCounts(store.envs);
+        if (homeGroupScroll != null) {
+            homeGroupScroll.setVisibility(groups.isEmpty()
+                    ? View.GONE : View.VISIBLE);
+            homeGroupChips.removeAllViews();
+            if (!groups.isEmpty()) {
+                TextView all = chip(t("all_groups"), cAccent(),
+                        accountGroupFilter == null);
+                all.setOnClickListener(v -> {
+                    accountGroupFilter = null;
+                    refreshHome();
+                });
+                homeGroupChips.addView(all);
+                for (Map.Entry<String, Integer> en : groups.entrySet()) {
+                    TextView c = chip(en.getKey() + " " + en.getValue(),
+                            cAccent(), en.getKey().equals(accountGroupFilter));
+                    c.setOnClickListener(v -> {
+                        accountGroupFilter = en.getKey();
+                        refreshHome();
+                    });
+                    homeGroupChips.addView(c);
+                }
+                int ungrouped = 0;
+                for (Env e : store.envs) {
+                    if (e.group == null || e.group.trim().isEmpty()) ungrouped++;
+                }
+                if (ungrouped > 0) {
+                    TextView c = chip(t("ungrouped") + " " + ungrouped,
+                            cMuted(), "".equals(accountGroupFilter));
+                    c.setOnClickListener(v -> {
+                        accountGroupFilter = "";
+                        refreshHome();
+                    });
+                    homeGroupChips.addView(c);
+                }
+            }
+        }
         homeCards.removeAllViews();
         List<Env> shown = AccountLogic.filterAndSort(store.envs,
                 homeSearch == null ? "" : homeSearch.getText().toString(),
-                accountPlatformFilter, accountSortMode);
+                accountPlatformFilter, accountGroupFilter, accountSortMode);
         if (shown.isEmpty()) {
             TextView empty = text(t("home_empty"), 14, cMuted(), false);
             empty.setGravity(Gravity.CENTER);
@@ -2014,10 +2084,20 @@ public class MainActivity extends Activity {
         tagRow.addView(chip(t(e == current ? "current"
                 : online ? "online" : "offline"),
                 online ? 0xFF2E9E5B : cMuted(), false));
+        if (e.group != null && !e.group.trim().isEmpty()) {
+            tagRow.addView(chip(e.group.trim(), cAccent(), false));
+        }
         if (e.approvalPendingAt > 0) {
             tagRow.addView(chip(t("pending_approval"), 0xFFD64545, true));
         }
         col.addView(tagRow);
+        if (e.note != null && !e.note.trim().isEmpty()) {
+            TextView noteView = text(e.note.trim(), 12, cMuted(), false);
+            noteView.setSingleLine(true);
+            noteView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            noteView.setPadding(0, dp(3), 0, 0);
+            col.addView(noteView);
+        }
         row.addView(col, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         card.addView(row);
@@ -2031,7 +2111,7 @@ public class MainActivity extends Activity {
         card.addView(qBox);
         TextView meta = text("◷ " + e.timezone + "   文 " + e.language
                 + "   ⤴ " + proxyLabel(e)
-                + (e.note != null && !e.note.isEmpty() ? "   " + e.note : ""),
+                + "", 
                 11, cMuted(), false);
         meta.setPadding(0, dp(8), 0, 0);
         card.addView(meta);
@@ -2587,6 +2667,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ account list
     private int accountSortMode = AccountLogic.SORT_RECENT;
     private String accountPlatformFilter = "全部";
+    private String accountGroupFilter = null; // null=全部分组, ""=未分组
 
     private String domainOf(String url) {
         try {
@@ -2691,6 +2772,8 @@ public class MainActivity extends Activity {
                     toast(t("cloned_toast"));
                     showEnvManager();
                 })
+                .add("import", t("cookie_import_btn"), t("cookie_import_sub"),
+                        () -> showCookieImport(e))
                 .add("export", t("export_this"), t("export_this_sub"),
                         () -> showExportOptions(Collections.singletonList(e))));
         groups.add(new MenuGroup(t("menu_danger"))
@@ -2737,6 +2820,55 @@ public class MainActivity extends Activity {
         pasteBtn.setLayoutParams(pasteLp);
         linkRow.addView(pasteBtn);
 
+        // ---------- 环境要素（创建时定型，首次打开前生效） ----------
+        Spinner regionSpinner = new Spinner(this);
+        String[] regionLabels = new String[Env.REGION_PRESETS.length + 1];
+        regionLabels[0] = t("region_random");
+        for (int i = 0; i < Env.REGION_PRESETS.length; i++) {
+            regionLabels[i + 1] = Env.REGION_PRESETS[i][1] + " · "
+                    + Env.REGION_PRESETS[i][2] + " · " + Env.REGION_PRESETS[i][4];
+        }
+        regionSpinner.setAdapter(themedAdapter(regionLabels));
+        EditText tzInput = textField(t("tz_optional_hint"), "");
+        EditText langInput = textField(t("lang_optional_hint"), "");
+        TextView warnView = new TextView(this);
+        warnView.setTextSize(12);
+        warnView.setTextColor(0xFFB26A00);
+        warnView.setVisibility(View.GONE);
+        Runnable refreshWarning = () -> {
+            String w = Env.consistencyWarning(
+                    langInput.getText().toString(), tzInput.getText().toString());
+            warnView.setText(w == null ? "" : w);
+            warnView.setVisibility(w == null ? View.GONE : View.VISIBLE);
+        };
+        regionSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (pos == 0) return;
+                String[] r = Env.REGION_PRESETS[pos - 1];
+                langInput.setText(r[2]);
+                tzInput.setText(r[4]);
+                refreshWarning.run();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) {}
+        });
+        TextWatcher warnWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { refreshWarning.run(); }
+        };
+        tzInput.addTextChangedListener(warnWatcher);
+        langInput.addTextChangedListener(warnWatcher);
+        EditText noteInput = textField(t("note_optional_hint"), "");
+        AutoCompleteTextView groupInput = groupInput("");
+        EditText cookieInput = multiField(t("cookie_import_hint"), "", 2, 5);
+        EditText cookieDomainInput = textField(t("cookie_domain_hint"), "");
+        Spinner deviceSpinner = new Spinner(this);
+        String[] deviceLabels = new String[Env.deviceTemplateLabels().length + 1];
+        deviceLabels[0] = t("device_random");
+        System.arraycopy(Env.deviceTemplateLabels(), 0, deviceLabels, 1,
+                deviceLabels.length - 1);
+        deviceSpinner.setAdapter(themedAdapter(deviceLabels));
+
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(2), dp(4), dp(2), dp(2));
@@ -2744,35 +2876,200 @@ public class MainActivity extends Activity {
         layout.addView(picker.view);
         layout.addView(label(t("name")));
         layout.addView(nameInput);
+        layout.addView(label(t("group_label")));
+        layout.addView(groupInput);
+        layout.addView(label(t("note_label")));
+        layout.addView(noteInput);
+        layout.addView(label(t("env_choices")));
+        layout.addView(styledSpinner(regionSpinner));
+        layout.addView(tzInput);
+        layout.addView(langInput);
+        layout.addView(warnView);
+        layout.addView(styledSpinner(deviceSpinner));
+        layout.addView(tipText(t("env_choices_tip")));
         layout.addView(label(t("proxy_node_optional")));
         layout.addView(linkRow);
         layout.addView(tipText(t("proxy_formats")));
+        layout.addView(label(t("cookie_import_optional")));
+        layout.addView(cookieInput);
+        layout.addView(cookieDomainInput);
+        layout.addView(tipText(t("cookie_import_tip")));
         layout.addView(tipText(t("new_account_tip")));
 
+        // open=true: 创建并打开；open=false: 仅创建，停留在账号列表，
+        // 让用户先配好代理/要素再首次打开（要素创建时已定型）。
+        SheetAction createAndOpen = () -> createNewAccount(
+                platforms, picker, nameInput, linkInput, regionSpinner,
+                tzInput, langInput, deviceSpinner, noteInput, groupInput,
+                cookieInput, cookieDomainInput, true);
+        SheetAction createOnly = () -> createNewAccount(
+                platforms, picker, nameInput, linkInput, regionSpinner,
+                tzInput, langInput, deviceSpinner, noteInput, groupInput,
+                cookieInput, cookieDomainInput, false);
         showFormSheet(t("new_account_title"), t("new_account_sub"),
-                layout, false, t("create_open"), cAccent(), () -> {
-                    String name = nameInput.getText().toString().trim();
-                    Env e = Env.createRandom(name.isEmpty()
-                            ? t("unnamed_account") : name);
-                    alignToRealWebView(e);
-                    int pos = picker.selected;
-                    if (pos < 3) {
-                        AccountLogic.applyPlatformPreset(e, platforms[pos]);
-                    } else {
-                        e.platformTag = "";
-                        e.homeUrl = "";
+                layout, true, t("create_open"), cAccent(), createAndOpen,
+                t("create_only"), createOnly, t("cancel"));
+    }
+
+    /**
+     * Create the account from the new-account sheet. Environment choices
+     * are fixed here, before any page opens. open=false keeps the user on
+     * the account list. Returns false to keep the sheet open on bad input.
+     */
+    private boolean createNewAccount(String[] platforms, PlatformPicker picker,
+                                     EditText nameInput, EditText linkInput,
+                                     Spinner regionSpinner, EditText tzInput,
+                                     EditText langInput, Spinner deviceSpinner,
+                                     EditText noteInput,
+                                     AutoCompleteTextView groupInput,
+                                     EditText cookieInput,
+                                     EditText cookieDomainInput,
+                                     boolean open) {
+        String name = nameInput.getText().toString().trim();
+        Env e = Env.createRandom(name.isEmpty()
+                ? t("unnamed_account") : name);
+        String err = e.applyCreateChoices(
+                regionSpinner.getSelectedItemPosition() - 1,
+                tzInput.getText().toString(),
+                langInput.getText().toString(),
+                deviceSpinner.getSelectedItemPosition() - 1);
+        if (err != null) {
+            toast(en() ? "Invalid timezone/language; check the format" : err);
+            return false;
+        }
+        alignToRealWebView(e);
+        int pos = picker.selected;
+        if (pos < 3) {
+            AccountLogic.applyPlatformPreset(e, platforms[pos]);
+        } else {
+            e.platformTag = "";
+            e.homeUrl = "";
+        }
+        e.note = noteInput.getText().toString().trim();
+        e.group = groupInput.getText().toString().trim();
+        String link = linkInput.getText().toString().trim();
+        String linkDesc = link.isEmpty() ? null : applyLinkToEnv(e, link);
+        // Validate cookies before creating so bad input keeps the sheet open.
+        java.util.List<CookieImport.Item> cookies = null;
+        String cookieText = cookieInput.getText().toString().trim();
+        if (!cookieText.isEmpty()) {
+            try {
+                cookies = CookieImport.parse(cookieText,
+                        cookieDomainOrDefault(e, cookieDomainInput));
+            } catch (IllegalArgumentException ex) {
+                toast(ex.getMessage());
+                return false;
+            }
+        }
+        store.envs.add(e);
+        store.save();
+        if (cookies != null) {
+            int n = writeImportedCookies(e, cookies);
+            toast(tf("cookie_imported_toast", n));
+        }
+        if (linkDesc != null) toast(linkDesc);
+        if (open) {
+            showHome(false);
+            switchToEnv(e, AccountLogic.effectiveHomeUrl(e).isEmpty()
+                    ? SelfCheck.URL
+                    : AccountLogic.effectiveHomeUrl(e));
+        } else {
+            toast(tf("created_only_toast", e.name));
+            showHome(true);
+        }
+        return true;
+    }
+
+    /** Group field: free text with existing groups as suggestions. */
+    private AutoCompleteTextView groupInput(String value) {
+        AutoCompleteTextView v = new AutoCompleteTextView(this);
+        v.setHint(t("group_hint"));
+        v.setText(value == null ? "" : value);
+        v.setSingleLine(true);
+        v.setTextSize(14);
+        v.setTextColor(cText());
+        v.setHintTextColor(cMuted());
+        v.setBackground(rounded(cCard(), cBorder(), 14));
+        v.setPadding(dp(14), dp(11), dp(14), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(2));
+        v.setLayoutParams(lp);
+        String[] groups = AccountLogic.groupCounts(store.envs)
+                .keySet().toArray(new String[0]);
+        v.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_dropdown_item_1line, groups));
+        v.setThreshold(0);
+        v.setOnFocusChangeListener((view, hasFocus) -> {
+            if (hasFocus && groups.length > 0) v.showDropDown();
+        });
+        v.setOnClickListener(view -> {
+            if (groups.length > 0) v.showDropDown();
+        });
+        return v;
+    }
+
+    private String cookieDomainOrDefault(Env e, EditText domainInput) {
+        String d = domainInput == null ? ""
+                : CookieImport.normalizeDomain(
+                        domainInput.getText().toString());
+        if (!d.isEmpty()) return d;
+        String home = AccountLogic.effectiveHomeUrl(e);
+        String host = domainOf(home);
+        return host;
+    }
+
+    /** Write parsed cookies into the account profile. Returns count. */
+    private int writeImportedCookies(Env e,
+                                     java.util.List<CookieImport.Item> items) {
+        CookieManager cm = cookieManagerFor(e);
+        if (cm == null) return 0;
+        cm.setAcceptCookie(true);
+        int n = 0;
+        for (CookieImport.Item it : items) {
+            try {
+                cm.setCookie(it.url(), it.setCookieHeader());
+                String host = it.domain.startsWith(".")
+                        ? it.domain.substring(1) : it.domain;
+                e.visitedDomains.add(host);
+                n++;
+            } catch (Exception ignored) {
+            }
+        }
+        cm.flush();
+        e.touch();
+        store.save();
+        return n;
+    }
+
+    /** Import cookies into an existing account (叠号-style). */
+    private void showCookieImport(Env e) {
+        EditText cookieInput = multiField(t("cookie_import_hint"), "", 3, 8);
+        EditText domainInput = textField(t("cookie_domain_hint"),
+                cookieDomainOrDefault(e, null));
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(2), dp(4), dp(2), dp(2));
+        layout.addView(label(t("cookie_import_label")));
+        layout.addView(cookieInput);
+        layout.addView(label(t("cookie_domain_label")));
+        layout.addView(domainInput);
+        layout.addView(tipText(t("cookie_import_tip")));
+        showFormSheet(tf("cookie_import_title", e.name), null, layout, true,
+                t("cookie_import_btn"), cAccent(), () -> {
+                    try {
+                        java.util.List<CookieImport.Item> items =
+                                CookieImport.parse(
+                                        cookieInput.getText().toString(),
+                                        cookieDomainOrDefault(e, domainInput));
+                        int n = writeImportedCookies(e, items);
+                        toast(tf("cookie_imported_toast", n));
+                        return true;
+                    } catch (IllegalArgumentException ex) {
+                        toast(ex.getMessage());
+                        return false;
                     }
-                    String link = linkInput.getText().toString().trim();
-                    String linkDesc = link.isEmpty()
-                            ? null : applyLinkToEnv(e, link);
-                    store.envs.add(e);
-                    store.save();
-                    if (linkDesc != null) toast(linkDesc);
-                    showHome(false);
-                    switchToEnv(e, AccountLogic.effectiveHomeUrl(e).isEmpty()
-                            ? SelfCheck.URL
-                            : AccountLogic.effectiveHomeUrl(e));
-                    return true;
                 }, null, null, t("cancel"));
     }
 
@@ -2825,6 +3122,9 @@ public class MainActivity extends Activity {
     private void showEditEnv(Env e) {
         EditText nameInput = textField(en() ? "Name" : "名称", e.name);
         EditText noteInput = textField(en() ? "Note (optional)" : "备注（可选）", e.note);
+        AutoCompleteTextView groupInput = groupInput(e.group);
+        Button cookieImportBtn = btn(t("cookie_import_btn"),
+                v -> showCookieImport(e));
 
         // ---------- 账号（平台/首页/置顶/额度） ----------
         int presetIdx = 3;
@@ -3062,6 +3362,7 @@ public class MainActivity extends Activity {
 
         LinearLayout layout = vertical(
                 label(en() ? "Name" : "名称"), nameInput, label(en() ? "Note" : "备注"), noteInput,
+                label(t("group_label")), groupInput, cookieImportBtn,
                 label(en() ? "—— Account ——" : "—— 账号 ——"),
                 label(en() ? "Platform preset" : "平台预设"), platformPicker.view,
                 label(en() ? "Platform tag" : "平台标签"), platformInput,
@@ -3156,6 +3457,7 @@ public class MainActivity extends Activity {
             e.name = nameInput.getText().toString().trim().isEmpty()
                     ? e.name : nameInput.getText().toString().trim();
             e.note = noteInput.getText().toString().trim();
+            e.group = groupInput.getText().toString().trim();
             e.platformTag = platformInput.getText().toString().trim();
             e.homeUrl = homeInput.getText().toString().trim();
             e.pinned = pinnedBox.isChecked();

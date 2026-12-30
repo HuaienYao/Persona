@@ -42,6 +42,7 @@ public class TestMain {
         testQuotaAutoAndHome();
         testCloudSync();
         testAppearanceAndStrings();
+        testGroupNoteCookie();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -438,6 +439,113 @@ public class TestMain {
         eq("custom webgl roundtrip", back.webglRenderer, e.webglRenderer);
         check("custom seed roundtrip", back.seed == 1234567890123L);
         eq("custom UA roundtrip", back.userAgent, e.userAgent);
+
+        // create-time choices: fixed once at creation, random when unset
+        Env c1 = Env.createRandom("新建选日本");
+        check("create choices jp ok",
+                c1.applyCreateChoices(3, "", "", -1) == null);
+        eq("create choices jp tz", c1.timezone, "Asia/Tokyo");
+        eq("create choices jp lang", c1.language, "ja-JP");
+        eq("create choices jp languages", c1.languages, "ja-JP,ja,en-US,en");
+        Env c2 = Env.createRandom("新建手动覆盖");
+        check("create choices override ok",
+                c2.applyCreateChoices(3, "Asia/Seoul", "en-US", 1) == null);
+        eq("create choices override tz", c2.timezone, "Asia/Seoul");
+        eq("create choices override lang", c2.language, "en-US");
+        eq("create choices override languages", c2.languages, "en-US,en");
+        eq("create choices device", c2.deviceTemplateIndex(), 1);
+        Env c3 = Env.createRandom("新建随机");
+        String tz3 = c3.timezone, lang3 = c3.language, model3 = c3.model;
+        check("create choices random ok",
+                c3.applyCreateChoices(-1, "", "", -1) == null);
+        eq("create choices random tz kept", c3.timezone, tz3);
+        eq("create choices random lang kept", c3.language, lang3);
+        eq("create choices random model kept", c3.model, model3);
+        Env c4 = Env.createRandom("新建非法");
+        String tz4 = c4.timezone;
+        check("create choices bad tz rejected",
+                c4.applyCreateChoices(3, "Tokyo/Asia", "", -1) != null);
+        eq("create choices bad tz not applied", c4.timezone, tz4);
+        check("create choices bad lang rejected",
+                c4.applyCreateChoices(-1, "", "ja_JP!", -1) != null);
+        Env c5 = Env.createRandom("新建只改语言");
+        check("create choices lang only ok",
+                c5.applyCreateChoices(-1, "", "ko-KR", -1) == null);
+        eq("create choices lang only", c5.language, "ko-KR");
+        eq("create choices lang only languages", c5.languages,
+                "ko-KR,ko,en-US,en");
+    }
+
+    static void testGroupNoteCookie() throws Exception {
+        System.out.println("== Group / note / cookie import ==");
+        Env a = Env.createRandom("甲"); a.group = "工作"; a.note = "主力号";
+        Env b = Env.createRandom("乙"); b.group = "个人";
+        Env c = Env.createRandom("丙");
+        java.util.List<Env> envs = java.util.Arrays.asList(a, b, c);
+        eq("group counts size", AccountLogic.groupCounts(envs).size(), 2);
+        eq("group filter work",
+                AccountLogic.filterAndSort(envs, "", "全部", "工作", 0).size(), 1);
+        eq("group filter ungrouped",
+                AccountLogic.filterAndSort(envs, "", "全部", "", 0).size(), 1);
+        eq("group filter all",
+                AccountLogic.filterAndSort(envs, "", "全部", null, 0).size(), 3);
+        check("search matches note", AccountLogic.matchesSearch(a, "主力"));
+        check("search matches group", AccountLogic.matchesSearch(a, "工作"));
+        // group+note survive sync roundtrip
+        String plain = SyncFormat.buildExport(
+                Collections.singletonList(a), false, "lite");
+        Env back = SyncFormat.parseExport(plain).get(0);
+        eq("group roundtrip", back.group, "工作");
+        eq("note roundtrip", back.note, "主力号");
+
+        // cookie header string
+        java.util.List<CookieImport.Item> items = CookieImport.parse(
+                "session=abc123; theme=dark; token=x=y=z", "muse.ai");
+        eq("cookie header count", items.size(), 3);
+        eq("cookie header name", items.get(0).name, "session");
+        eq("cookie header value with =", items.get(2).value, "x=y=z");
+        eq("cookie header domain", items.get(0).domain, "muse.ai");
+        check("cookie header url", items.get(0).url().startsWith("https://muse.ai"));
+        check("cookie header set-cookie",
+                items.get(0).setCookieHeader().contains("session=abc123"));
+        boolean threw = false;
+        try { CookieImport.parse("a=1", ""); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("cookie header needs domain", threw);
+        threw = false;
+        try { CookieImport.parse("  ", "muse.ai"); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("cookie empty rejected", threw);
+
+        // EditThisCookie JSON array
+        String json = "[{\"name\":\"sid\",\"value\":\"v1\","
+                + "\"domain\":\".example.com\",\"path\":\"/app\","
+                + "\"secure\":true,\"httpOnly\":true,"
+                + "\"expirationDate\":1893456000},"
+                + "{\"name\":\"pref\",\"value\":\"zh\","
+                + "\"domain\":\"example.com\"}]";
+        java.util.List<CookieImport.Item> j = CookieImport.parse(json, "");
+        eq("cookie json count", j.size(), 2);
+        eq("cookie json domain", j.get(0).domain, ".example.com");
+        eq("cookie json path", j.get(0).path, "/app");
+        check("cookie json httpOnly", j.get(0).httpOnly);
+        check("cookie json expiry", j.get(0).expiresAtMs == 1893456000000L);
+        check("cookie json set-cookie domain attr",
+                j.get(0).setCookieHeader().contains("Domain=.example.com"));
+        check("cookie json set-cookie expires",
+                j.get(0).setCookieHeader().contains("Expires="));
+        // wrapped object + default domain
+        java.util.List<CookieImport.Item> w = CookieImport.parse(
+                "{\"cookies\":[{\"name\":\"a\",\"value\":\"1\"}]}",
+                "https://muse.ai/login");
+        eq("cookie wrapped count", w.size(), 1);
+        eq("cookie wrapped default domain", w.get(0).domain, "muse.ai");
+        threw = false;
+        try { CookieImport.parse("[{\"name\":\"a\"}]", ""); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("cookie json no domain rejected", threw);
+        eq("normalize domain", CookieImport.normalizeDomain(
+                "https://Muse.AI:443/x"), "muse.ai");
     }
 
     static void testFingerprintScript() {
