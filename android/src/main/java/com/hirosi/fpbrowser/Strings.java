@@ -415,11 +415,11 @@ public final class Strings {
         put("ip_test_again", "⚡ 重新测速查 IP", "⚡ Test again");
         put("ip_testing", "测速中…", "Testing…");
         put("ip_test_tip_direct",
-                "代理为空时直连测本机出口；填了代理/节点则只经该代理探测"
+                "代理字段全空时直连测本机出口（与代理类型选择无关）；填了代理/节点则只经该代理探测"
                 + "（失败绝不回退直连）。测出口 IP、IPPure 纯净度系数、"
                 + "IP 质量与 Muse 延迟，出口 IP 会被 IPPure/ip-api/"
                 + "ipwho.is/ipapi.co 看到。",
-                "With no proxy, tests this device's direct egress; with a "
+                "With all proxy fields empty, tests this device's direct egress (whatever the type selector shows); with a "
                 + "proxy/node filled in, probes through it only (never "
                 + "falls back to direct on failure). Exit IP, IPPure "
                 + "coefficient, IP quality and Muse latency; the exit IP "

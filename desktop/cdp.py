@@ -690,9 +690,8 @@ def parse_usage_text(text):
         dm = _DATE_RE.search(window)
         if dm:
             reset_text = re.sub(r"\s+", " ", window[:dm.end()]).strip()
-        else:
-            tail = re.split(r"[\n。;；]", text[km.end():km.end() + 40], maxsplit=1)[0]
-            reset_text = (km.group(0) + tail).strip() or None
+        # No recognisable date after the keyword: leave reset_text
+        # empty rather than showing a residual fragment.
     extra_text = None
     em = _EXTRA_RE.search(text)
     if em:

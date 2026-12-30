@@ -442,13 +442,40 @@ public final class AccountLogic {
         }
         Matcher r = Pattern.compile(
                 "(?:周限额重置时间|重置时间|resets?(?:\\s+on)?)[:：]?\\s*"
-                        + "([0-9]+月[0-9]+日|[A-Za-z]+\\s+[0-9]+)",
+                        + "([0-9]+月[0-9]+日|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?\\s+[0-9]{1,2})",
                 Pattern.CASE_INSENSITIVE).matcher(text);
         if (r.find()) u.resetText = r.group(1).trim();
         Matcher x = Pattern.compile(
                 "剩余\\s*([0-9]+(?:\\.[0-9]+)?)\\s*亿个词元").matcher(text);
         if (x.find()) u.extraText = "剩余 " + x.group(1) + " 亿个词元";
         return u;
+    }
+
+    /**
+     * Drop residual reset segments from a stored quota note: a
+     * "周限额重置：X" part is kept only when X is a real date
+     * (M月D日 or English month + day); fragments like "for" from
+     * older loose parsing are removed instead of displayed.
+     */
+    public static String cleanQuotaNote(String note) {
+        if (note == null) return "";
+        StringBuilder out = new StringBuilder();
+        for (String part : note.split("[；;]")) {
+            String p = part.trim();
+            if (p.isEmpty()) continue;
+            Matcher m = Pattern.compile(
+                    "^(?:周限额重置|重置)[:：]\\s*(.+)$").matcher(p);
+            if (m.matches()) {
+                String v = m.group(1).trim();
+                boolean date = v.matches("[0-9]+月[0-9]+日.*")
+                        || v.matches("(?i)(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug"
+                                + "|Sep|Sept|Oct|Nov|Dec)[a-z]*\\.?\\s+[0-9]{1,2}.*");
+                if (!date) continue;
+            }
+            if (out.length() > 0) out.append("；");
+            out.append(p);
+        }
+        return out.toString();
     }
 
     /** Apply parsed Muse usage: remaining=100-used, total=100, unit %. */

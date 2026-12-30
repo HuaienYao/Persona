@@ -365,6 +365,31 @@ public final class IpQuality {
      * so a proxy failure can never fall back to direct; the proxy-pool
      * node test passes allowDirect=false and is unchanged.
      */
+    /**
+     * Form-level decision: when every proxy field is empty the account is
+     * direct, whatever the proxy-type selector happens to show (it can be
+     * left on "node"/"http" with blank fields, e.g. after clearing a node).
+     * Any filled field keeps proxy mode, so a proxy failure still never
+     * falls back to direct. Pool node tests pass allowDirect=false.
+     */
+    public static int probeMode(Env probe, boolean allowDirect) {
+        if (probe == null) return MODE_INVALID;
+        boolean empty = isBlank(probe.proxyHost) && isBlank(probe.proxyLink)
+                && isBlank(probe.proxyUser) && isBlank(probe.proxyPass)
+                && probe.proxyPort <= 0;
+        if (empty) return allowDirect ? MODE_DIRECT : MODE_INVALID;
+        if (!isBlank(probe.proxyLink)
+                && ("none".equals(probe.proxyType)
+                    || isBlank(probe.proxyType))) {
+            return MODE_PROXY; // pasted link wins over a "direct" selector
+        }
+        return probeMode(probe.proxyType, allowDirect);
+    }
+
+    private static boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
+    }
+
     public static int probeMode(String proxyType, boolean allowDirect) {
         String t = proxyType == null ? "" : proxyType.trim();
         if (t.isEmpty() || "none".equals(t)) {

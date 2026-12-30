@@ -377,6 +377,8 @@ class ParseUsageTextTest(unittest.TestCase):
         self.assertIn("2", got["extra_text"])
 
     def test_no_numbers_returns_none(self):
+        frag = cdp.parse_usage_text("used 10% weekly limit resets for 7 days")
+        self.assertIsNone(frag["reset_text"])
         self.assertIsNone(cdp.parse_usage_text("设置 通用 使用情况"))
         self.assertIsNone(cdp.parse_usage_text("剩余 70%"))
         self.assertIsNone(cdp.parse_usage_text(""))

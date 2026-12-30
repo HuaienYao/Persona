@@ -471,7 +471,7 @@ public class MainActivity extends Activity {
         TextView v = text(t, 11, filled ? Color.WHITE : color, true);
         v.setSingleLine(true);
         v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(10), dp(5), dp(10), dp(5));
+        v.setPadding(dp(8), dp(3), dp(8), dp(3));
         v.setBackground(rounded(filled ? color : cTile(),
                 filled ? 0 : cBorder(), 999));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -484,13 +484,13 @@ public class MainActivity extends Activity {
     private LinearLayout cardLayout() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.setBackground(rippleBg(cCard(), cBorder(), 20));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(rippleBg(cCard(), cBorder(), 16));
         card.setElevation(dp(2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(16), dp(6), dp(16), dp(6));
+        lp.setMargins(dp(12), dp(4), dp(12), dp(4));
         card.setLayoutParams(lp);
         return card;
     }
@@ -594,15 +594,15 @@ public class MainActivity extends Activity {
         head.addView(lt, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (frac >= 0) {
-            head.addView(text(Math.round(frac * 100) + "%", 13,
+            head.addView(text(Math.round(frac * 100) + "%", 12,
                     quotaBarColor(e), true));
         }
         box.addView(head);
         FrameLayout track = new FrameLayout(this);
         track.setBackground(rounded(cTile(), 0, 999));
         LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
-        trackLp.setMargins(0, dp(6), 0, 0);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(5));
+        trackLp.setMargins(0, dp(4), 0, 0);
         track.setLayoutParams(trackLp);
         if (frac > 0) {
             View fill = new View(this);
@@ -627,9 +627,10 @@ public class MainActivity extends Activity {
                         "MM-dd", java.util.Locale.ROOT)
                         .format(new java.util.Date(e.quotaResetAt)));
             }
-            if (e.quotaNote != null && !e.quotaNote.isEmpty()) {
+            String cleanNote = AccountLogic.cleanQuotaNote(e.quotaNote);
+            if (!cleanNote.isEmpty()) {
                 if (meta.length() > 0) meta.append(" · ");
-                meta.append(e.quotaNote);
+                meta.append(cleanNote);
             }
             String upd;
             if (e.quotaFetchFailedAt > e.quotaUpdatedAt
@@ -650,7 +651,9 @@ public class MainActivity extends Activity {
                 TextView m = text(meta.toString(), 11,
                         e.quotaFetchFailedAt > e.quotaUpdatedAt
                                 ? 0xFFE5484D : cMuted(), false);
-                m.setPadding(0, dp(5), 0, 0);
+                m.setSingleLine(true);
+                m.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                m.setPadding(0, dp(3), 0, 0);
                 box.addView(m);
             }
         }
@@ -1777,7 +1780,7 @@ public class MainActivity extends Activity {
         if (current != null) headRow.addView(avatarView(current, 46));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), 0, 0, 0);
+        col.setPadding(dp(10), 0, 0, 0);
         col.addView(text(current == null ? "" : current.name, 17,
                 Color.WHITE, true));
         col.addView(text(current == null ? "" : current.platformTag + " · "
@@ -1809,7 +1812,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            qLp.setMargins(0, dp(12), 0, 0);
+            qLp.setMargins(0, dp(8), 0, 0);
             q.setLayoutParams(qLp);
             head.addView(q);
         }
@@ -2084,21 +2087,21 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(avatarView(e, 48));
+        row.addView(avatarView(e, 38));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(12), 0, 0, 0);
         LinearLayout nameRow = new LinearLayout(this);
         nameRow.setOrientation(LinearLayout.HORIZONTAL);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView name = text(e.name, 17, cText(), true);
+        TextView name = text(e.name, 15, cText(), true);
         name.setSingleLine(true);
         nameRow.addView(name);
         if (e.pinned) nameRow.addView(chip(t("pinned"), cAccent(), false));
         col.addView(nameRow);
         LinearLayout tagRow = new LinearLayout(this);
         tagRow.setOrientation(LinearLayout.HORIZONTAL);
-        tagRow.setPadding(0, dp(4), 0, 0);
+        tagRow.setPadding(0, dp(2), 0, 0);
         if (e.platformTag != null && !e.platformTag.isEmpty()) {
             tagRow.addView(chip(e.platformTag,
                     platformColor(e.platformTag), true));
@@ -2115,10 +2118,10 @@ public class MainActivity extends Activity {
         }
         col.addView(tagRow);
         if (e.note != null && !e.note.trim().isEmpty()) {
-            TextView noteView = text(e.note.trim(), 12, cMuted(), false);
+            TextView noteView = text(e.note.trim(), 11, cMuted(), false);
             noteView.setSingleLine(true);
             noteView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            noteView.setPadding(0, dp(3), 0, 0);
+            noteView.setPadding(0, dp(2), 0, 0);
             col.addView(noteView);
         }
         row.addView(col, new LinearLayout.LayoutParams(
@@ -2136,7 +2139,9 @@ public class MainActivity extends Activity {
                 + "   ⤴ " + proxyLabel(e)
                 + "", 
                 11, cMuted(), false);
-        meta.setPadding(0, dp(8), 0, 0);
+        meta.setSingleLine(true);
+        meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        meta.setPadding(0, dp(5), 0, 0);
         card.addView(meta);
         card.setOnClickListener(v -> {
             showHome(false);
@@ -3507,14 +3512,36 @@ public class MainActivity extends Activity {
             String link = linkInput.getText().toString().trim();
             String type = typeValues[typeSpinner.getSelectedItemPosition()];
             if ("node".equals(type) || "singbox-json".equals(type)) {
-                if (link.isEmpty()) return null;
                 probe.proxyType = type;
                 probe.proxyLink = link;
+                probe.proxyHost = hostInput.getText().toString().trim();
+                try {
+                    probe.proxyPort = Integer.parseInt(
+                            portInput.getText().toString().trim());
+                } catch (NumberFormatException ex) {
+                    probe.proxyPort = 0;
+                }
+                probe.proxyUser = userInput.getText().toString().trim();
+                probe.proxyPass = passInput.getText().toString();
+                if (link.isEmpty() && !probe.proxyHost.isEmpty()) {
+                    probe.proxyType = "http";
+                }
             } else if ("none".equals(type)) {
-                // Empty link = direct account: probe the local egress.
-                // A pasted link still wins and is probed as a proxy.
+                // All fields empty = direct: probe the local egress.
+                // A pasted link still wins and is probed as a proxy;
+                // a filled host (stale field) is probed as HTTP proxy.
                 probe.proxyType = "none";
+                probe.proxyHost = hostInput.getText().toString().trim();
+                try {
+                    probe.proxyPort = Integer.parseInt(
+                            portInput.getText().toString().trim());
+                } catch (NumberFormatException ex) {
+                    probe.proxyPort = 0;
+                }
+                probe.proxyUser = userInput.getText().toString().trim();
+                probe.proxyPass = passInput.getText().toString();
                 if (!link.isEmpty()) applyLinkToEnv(probe, link);
+                else if (!probe.proxyHost.isEmpty()) probe.proxyType = "http";
             } else {
                 probe.proxyType = type;
                 probe.proxyHost = hostInput.getText().toString().trim();
@@ -3527,6 +3554,9 @@ public class MainActivity extends Activity {
                 probe.proxyUser = userInput.getText().toString().trim();
                 probe.proxyPass = passInput.getText().toString();
                 probe.proxyLink = link;
+                if (probe.proxyHost.isEmpty() && !link.isEmpty()) {
+                    applyLinkToEnv(probe, link);
+                }
             }
             return probe;
         }, idx -> regionSpinner.setSelection(idx + 1),
@@ -3747,8 +3777,7 @@ public class MainActivity extends Activity {
         testBtn.setOnClickListener(v -> {
             if (running[0]) return;
             Env probe = probeEnv.get();
-            int mode = probe == null ? IpQuality.MODE_INVALID
-                    : IpQuality.probeMode(probe.proxyType, allowDirect);
+            int mode = IpQuality.probeMode(probe, allowDirect);
             if (mode == IpQuality.MODE_INVALID) {
                 toast(t("ip_paste_first"));
                 return;

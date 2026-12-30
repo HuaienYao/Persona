@@ -769,6 +769,17 @@ public class TestMain {
         check("muse usage english", en != null && en.usedPct == 37.5);
         check("muse usage absent null",
                 AccountLogic.parseMuseUsage("帮助中心") == null);
+        AccountLogic.MuseUsage frag = AccountLogic.parseMuseUsage(
+                "Free plan used 10% / weekly limit resets for 7 days");
+        check("muse usage reset fragment dropped",
+                frag != null && frag.resetText.isEmpty());
+        eq("quota note residual cleaned",
+                AccountLogic.cleanQuotaNote(
+                        "周限额重置：for；额外额度剩余 10 亿个词元"),
+                "额外额度剩余 10 亿个词元");
+        eq("quota note real date kept",
+                AccountLogic.cleanQuotaNote("周限额重置：1月6日"),
+                "周限额重置：1月6日");
 
         // quota logic
         Env q = Env.createRandom("额度号");
@@ -1376,7 +1387,7 @@ public class TestMain {
         eq("mode empty+allow direct",
                 IpQuality.probeMode("", true), IpQuality.MODE_DIRECT);
         eq("mode null+allow direct",
-                IpQuality.probeMode(null, true), IpQuality.MODE_DIRECT);
+                IpQuality.probeMode((String) null, true), IpQuality.MODE_DIRECT);
         eq("mode none pool stays invalid",
                 IpQuality.probeMode("none", false), IpQuality.MODE_INVALID);
         for (String t : new String[]{"http", "https", "socks5", "node",
@@ -1390,6 +1401,36 @@ public class TestMain {
         }
         eq("mode unknown invalid",
                 IpQuality.probeMode("wat", true), IpQuality.MODE_INVALID);
+        // form-level: selector left on node/http but every field empty
+        // (edit page after clearing a node) must probe direct, not toast
+        // "paste a link first"; pool (allowDirect=false) stays invalid.
+        for (String t : new String[]{"none", "http", "https", "socks5",
+                "node", "singbox-json"}) {
+            Env blank = new Env();
+            blank.proxyType = t;
+            blank.proxyHost = ""; blank.proxyLink = "";
+            blank.proxyUser = ""; blank.proxyPass = ""; blank.proxyPort = 0;
+            eq("form blank " + t + " direct",
+                    IpQuality.probeMode(blank, true), IpQuality.MODE_DIRECT);
+            eq("form blank " + t + " pool invalid",
+                    IpQuality.probeMode(blank, false), IpQuality.MODE_INVALID);
+        }
+        Env filledHost = new Env();
+        filledHost.proxyType = "node"; filledHost.proxyHost = "1.2.3.4";
+        filledHost.proxyPort = 8080;
+        eq("form filled host proxy",
+                IpQuality.probeMode(filledHost, true), IpQuality.MODE_PROXY);
+        Env linkOnly = new Env();
+        linkOnly.proxyType = "none";
+        linkOnly.proxyLink = "socks5://1.2.3.4:1080";
+        eq("form link wins over none selector",
+                IpQuality.probeMode(linkOnly, true), IpQuality.MODE_PROXY);
+        Env passOnly = new Env();
+        passOnly.proxyType = "http"; passOnly.proxyPass = "x";
+        eq("form any field filled proxy",
+                IpQuality.probeMode(passOnly, true), IpQuality.MODE_PROXY);
+        eq("form null invalid",
+                IpQuality.probeMode((Env) null, true), IpQuality.MODE_INVALID);
         check("endpoint direct flag", IpQuality.Endpoint.direct().direct
                 && IpQuality.Endpoint.direct().port == 0);
         check("endpoint proxy not direct",
