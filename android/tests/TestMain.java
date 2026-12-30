@@ -128,6 +128,21 @@ public class TestMain {
                 .getJSONObject(0).getString("detour"), "proxy");
         check("config cache disabled", !root.getJSONObject("experimental")
                 .getJSONObject("cache_file").getBoolean("enabled"));
+        // Regression: probe instance must use its OWN cache path, otherwise
+        // libbox deadlocks on the main instance's cache.db lock
+        // ("initialize cache-file: timeout") during speed test.
+        String probeCfg = NodeParser.buildConfig(NodeParser.parseLink(
+            "hysteria2://pw@a.com:443?sni=a.com"), 2081, "/tmp/probe-cache-x.db");
+        JSONObject probeCache = new JSONObject(probeCfg)
+                .getJSONObject("experimental").getJSONObject("cache_file");
+        check("probe cache enabled with own path",
+                probeCache.getBoolean("enabled")
+                && "/tmp/probe-cache-x.db".equals(probeCache.getString("path")));
+        String mainCfg = NodeParser.buildConfig(NodeParser.parseLink(
+            "hysteria2://pw@a.com:443?sni=a.com"), 2082, "/data/main.db");
+        check("main/probe cache paths differ", !new JSONObject(mainCfg)
+                .getJSONObject("experimental").getJSONObject("cache_file")
+                .getString("path").equals(probeCache.getString("path")));
 
         boolean threw = false;
         try { NodeParser.parseLink("ftp://x:21"); } catch (Exception e) { threw = true; }

@@ -2622,7 +2622,9 @@ public class MainActivity extends Activity {
                 }
                 JSONObject outbound = NodeParser.outboundForEnv(env);
                 int port = pickFreePort();
-                String config = NodeParser.buildConfig(outbound, port);
+                String config = NodeParser.buildConfig(outbound, port,
+                        new java.io.File(getFilesDir(), "sing-box-main.db")
+                                .getAbsolutePath());
                 SingBoxManager.checkConfig(config);
                 int actual = singBox.start(this, config);
                 return "socks5://127.0.0.1:" + actual;
@@ -3706,6 +3708,7 @@ public class MainActivity extends Activity {
                 String error = null;
                 LocalProxy tmpProxy = null;
                 SingBoxManager tmpBox = null;
+                java.io.File probeCache = null;
                 try {
                     IpQuality.Endpoint ep;
                     switch (probe.proxyType) {
@@ -3731,8 +3734,11 @@ public class MainActivity extends Activity {
                                         + "HTTP/HTTPS/SOCKS5 代理可直接测。");
                             }
                             JSONObject outbound = NodeParser.outboundForEnv(probe);
+                            probeCache = new java.io.File(getCacheDir(),
+                                    "probe-cache-" + System.nanoTime() + ".db");
                             String config = NodeParser.buildConfig(
-                                    outbound, pickFreePort());
+                                    outbound, pickFreePort(),
+                                    probeCache.getAbsolutePath());
                             SingBoxManager.checkConfig(config);
                             tmpBox = new SingBoxManager();
                             int actual = tmpBox.start(this, config);
@@ -3750,6 +3756,10 @@ public class MainActivity extends Activity {
                 } finally {
                     if (tmpProxy != null) tmpProxy.stop();
                     if (tmpBox != null) tmpBox.stop();
+                    if (probeCache != null) {
+                        //noinspection ResultOfMethodCallIgnored
+                        probeCache.delete();
+                    }
                 }
                 final IpQuality.Probe fr = result;
                 final String fe = error;
@@ -4818,7 +4828,7 @@ public class MainActivity extends Activity {
 
     private void showAbout() {
         String msg = en()
-                ? "千面 Persona v0.5.1 (Qianmian · " + SingBoxManager.FLAVOR + " build)\n"
+                ? "千面 Persona v0.5.3 (Qianmian · " + SingBoxManager.FLAVOR + " build)\n"
                         + "A distinct face for every account.\n"
                         + SingBoxManager.version() + "\n\n"
                         + "· Unlimited accounts, each isolated in its own profile; "
@@ -4838,7 +4848,7 @@ public class MainActivity extends Activity {
                         + "· Each environment still needs its own clean proxy IP; "
                         + "proxy failure never falls back to direct.\n"
                         + "· WebRTC is disabled to prevent real-IP leaks."
-                : "千面 Persona v0.5.1（Qianmian · " + SingBoxManager.FLAVOR + "版）\n"
+                : "千面 Persona v0.5.3（Qianmian · " + SingBoxManager.FLAVOR + "版）\n"
                         + "千人千面：每个账号一张独立的脸。\n"
                         + SingBoxManager.version() + "\n\n"
                         + "· 不限账号，每账号独立 Profile 隔离；保活池默认 3 个同时在线（可调 1-5）。\n"

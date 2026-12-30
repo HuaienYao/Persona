@@ -329,6 +329,18 @@ public final class NodeParser {
 
     /** Full sing-box config: local mixed inbound only, remote DNS via proxy. */
     public static String buildConfig(JSONObject outbound, int listenPort) throws JSONException {
+        return buildConfig(outbound, listenPort, null);
+    }
+
+    /**
+     * cachePath: unique cache.db path for THIS instance. libbox initializes
+     * a cache file in the shared working directory even when the config
+     * disables it, so a second (probe) instance deadlocks on the main
+     * instance's bbolt lock ("initialize cache-file: timeout"). Giving each
+     * instance its own cache path avoids the lock entirely.
+     */
+    public static String buildConfig(JSONObject outbound, int listenPort,
+                                     String cachePath) throws JSONException {
         JSONObject root = new JSONObject();
         JSONObject log = new JSONObject();
         log.put("level", "warn");
@@ -376,7 +388,12 @@ public final class NodeParser {
 
         JSONObject experimental = new JSONObject();
         JSONObject cache = new JSONObject();
-        cache.put("enabled", false); // storage is tight: no cache.db
+        if (cachePath != null && !cachePath.isEmpty()) {
+            cache.put("enabled", true);
+            cache.put("path", cachePath);
+        } else {
+            cache.put("enabled", false); // storage is tight: no cache.db
+        }
         experimental.put("cache_file", cache);
         root.put("experimental", experimental);
 
