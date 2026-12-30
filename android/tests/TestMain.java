@@ -1,0 +1,909 @@
+import com.hirosi.fpbrowser.*;
+
+import org.json.JSONObject;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+
+/** Desktop-JVM tests for the pure-Java core. Run via tests/run-tests.sh */
+public class TestMain {
+    static int passed = 0, failed = 0;
+
+    static void check(String name, boolean cond) {
+        if (cond) { passed++; System.out.println("  ok  " + name); }
+        else { failed++; System.out.println("FAIL  " + name); }
+    }
+
+    static void eq(String name, Object actual, Object expected) {
+        String a = String.valueOf(actual), b = String.valueOf(expected);
+        if (a.length() > 60) a = a.substring(0, 60) + "...";
+        if (b.length() > 60) b = b.substring(0, 60) + "...";
+        check(name + " [" + a + " == " + b + "]",
+                Objects.equals(String.valueOf(actual), String.valueOf(expected)));
+    }
+
+    public static void main(String[] args) throws Exception {
+        testNodeParser();
+        testEnvAndSync();
+        testCrypto(args);
+        try {
+            testLocalProxy();
+        } catch (SocketException e) {
+            System.out.println("  (live LocalProxy relay skipped: localhost TCP blocked in this sandbox: "
+                    + e.getMessage() + ")");
+            testLocalProxyParsing();
+        }
+        testCustomIdentity();
+        testFingerprintScript();
+        testAccountExperience();
+        testQuotaAutoAndHome();
+        System.out.println("\n" + passed + " passed, " + failed + " failed");
+        if (failed > 0) System.exit(1);
+    }
+
+    static void testNodeParser() throws Exception {
+        System.out.println("== NodeParser ==");
+        JSONObject o = NodeParser.parseLink(
+            "vless://11111111-2222-3333-4444-555555555555@example.com:443?encryption=none"
+            + "&security=reality&pbk=PUBKEY123&sid=ab12&fp=chrome&sni=www.microsoft.com"
+            + "&type=tcp&flow=xtls-rprx-vision#node1");
+        eq("vless type", o.getString("type"), "vless");
+        eq("vless server", o.getString("server"), "example.com");
+        eq("vless flow", o.getString("flow"), "xtls-rprx-vision");
+        eq("vless reality key", o.getJSONObject("tls").getJSONObject("reality").getString("public_key"), "PUBKEY123");
+        eq("vless sni", o.getJSONObject("tls").getString("server_name"), "www.microsoft.com");
+
+        o = NodeParser.parseLink(
+            "vless://uuid-1@cdn.example.com:8443?security=tls&type=ws&path=%2Fws-path&host=cdn.example.com&sni=cdn.example.com");
+        eq("vless ws transport", o.getJSONObject("transport").getString("type"), "ws");
+        eq("vless ws path", o.getJSONObject("transport").getString("path"), "/ws-path");
+        eq("vless ws host", o.getJSONObject("transport").getJSONObject("headers").getString("Host"), "cdn.example.com");
+
+        String vmessJson = "{\"v\":\"2\",\"ps\":\"vm\",\"add\":\"vm.example.com\",\"port\":\"443\","
+            + "\"id\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"aid\":\"0\",\"scy\":\"auto\","
+            + "\"net\":\"ws\",\"type\":\"none\",\"host\":\"vm.example.com\",\"path\":\"/vmess\","
+            + "\"tls\":\"tls\",\"sni\":\"vm.example.com\"}";
+        String vmessLink = "vmess://" + Base64.getEncoder()
+                .encodeToString(vmessJson.getBytes(StandardCharsets.UTF_8));
+        o = NodeParser.parseLink(vmessLink);
+        eq("vmess type", o.getString("type"), "vmess");
+        eq("vmess server", o.getString("server"), "vm.example.com");
+        eq("vmess ws path", o.getJSONObject("transport").getString("path"), "/vmess");
+        check("vmess tls", o.getJSONObject("tls").getBoolean("enabled"));
+
+        o = NodeParser.parseLink("trojan://secretpass@tr.example.com:443?sni=tr.example.com&type=ws&path=/tj&host=tr.example.com");
+        eq("trojan type", o.getString("type"), "trojan");
+        eq("trojan password", o.getString("password"), "secretpass");
+
+        String ssUser = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("aes-256-gcm:sspass".getBytes(StandardCharsets.UTF_8));
+        o = NodeParser.parseLink("ss://" + ssUser + "@ss.example.com:8388#ss1");
+        eq("ss type", o.getString("type"), "shadowsocks");
+        eq("ss method", o.getString("method"), "aes-256-gcm");
+        eq("ss password", o.getString("password"), "sspass");
+        eq("ss port", o.getInt("server_port"), 8388);
+
+        o = NodeParser.parseLink("hysteria2://hypass@hy.example.com:443?sni=hy.example.com&insecure=1&obfs=salamander&obfs-password=obfspw");
+        eq("hy2 type", o.getString("type"), "hysteria2");
+        eq("hy2 obfs", o.getJSONObject("obfs").getString("type"), "salamander");
+        check("hy2 insecure", o.getJSONObject("tls").getBoolean("insecure"));
+
+        o = NodeParser.parseLink("tuic://uuid-2:tuicpass@tu.example.com:443?congestion_control=bbr&alpn=h3&sni=tu.example.com");
+        eq("tuic type", o.getString("type"), "tuic");
+        eq("tuic uuid", o.getString("uuid"), "uuid-2");
+        eq("tuic password", o.getString("password"), "tuicpass");
+
+        o = NodeParser.parseLink("anytls://anypass@at.example.com:443?sni=at.example.com");
+        eq("anytls type", o.getString("type"), "anytls");
+        eq("anytls password", o.getString("password"), "anypass");
+
+        o = NodeParser.parseLink("socks5://user1:pass1@1.2.3.4:1080");
+        eq("socks type", o.getString("type"), "socks");
+        eq("socks user", o.getString("username"), "user1");
+
+        o = NodeParser.parseLink("https://user1:pass1@proxy.example.com:8443");
+        eq("https proxy type", o.getString("type"), "http");
+        check("https proxy tls", o.getJSONObject("tls").getBoolean("enabled"));
+
+        o = NodeParser.parseSingBoxJson("{\"type\":\"vless\",\"tag\":\"x\",\"server\":\"a.com\",\"server_port\":443,\"uuid\":\"u\"}");
+        eq("singbox-json tag forced", o.getString("tag"), "proxy");
+        o = NodeParser.parseSingBoxJson("{\"outbounds\":[{\"type\":\"direct\",\"tag\":\"direct\"},"
+            + "{\"type\":\"trojan\",\"server\":\"b.com\",\"server_port\":443,\"password\":\"p\"}]}");
+        eq("singbox full config picks proxy", o.getString("type"), "trojan");
+
+        String cfg = NodeParser.buildConfig(NodeParser.parseLink(
+            "vless://u@a.com:443?security=tls&sni=a.com"), 2080);
+        JSONObject root = new JSONObject(cfg);
+        eq("config inbound type", root.getJSONArray("inbounds").getJSONObject(0).getString("type"), "mixed");
+        eq("config inbound listen", root.getJSONArray("inbounds").getJSONObject(0).getString("listen"), "127.0.0.1");
+        eq("config dns final", root.getJSONObject("dns").getString("final"), "remote");
+        eq("config dns detour", root.getJSONObject("dns").getJSONArray("servers")
+                .getJSONObject(0).getString("detour"), "proxy");
+        check("config cache disabled", !root.getJSONObject("experimental")
+                .getJSONObject("cache_file").getBoolean("enabled"));
+
+        boolean threw = false;
+        try { NodeParser.parseLink("ftp://x:21"); } catch (Exception e) { threw = true; }
+        check("bad scheme rejected", threw);
+    }
+
+    static void testEnvAndSync() throws Exception {
+        System.out.println("== Env / SyncFormat ==");
+        Env a = Env.createRandom("环境A");
+        a.proxyType = "node";
+        a.proxyLink = "vless://u@a.com:443?security=tls";
+        a.bookmarks.add(new String[]{"示例", "https://example.com"});
+        a.visitedDomains.add("example.com");
+        a.exportCookies = Arrays.asList(new String[][]{{"https://example.com/", "sid=abc; uid=1"}});
+        Env b = Env.createRandom("环境B");
+
+        String plain = SyncFormat.buildExport(Arrays.asList(a, b), true, "full");
+        List<Env> parsed = SyncFormat.parseExport(plain);
+        eq("export count", parsed.size(), 2);
+        eq("uuid preserved", parsed.get(0).uuid, a.uuid);
+        check("seed preserved", parsed.get(0).seed == a.seed);
+        eq("model preserved", parsed.get(0).model, a.model);
+        eq("proxy link preserved", parsed.get(0).proxyLink, a.proxyLink);
+        eq("cookie preserved", parsed.get(0).exportCookies.get(0)[1], "sid=abc; uid=1");
+        check("identity not real device", !a.model.equals("PJA110"));
+
+        // merge: conflict policies
+        Env localA = Env.fromJson(a.toJson(false));
+        Env incomingA = Env.fromJson(a.toJson(false));
+        incomingA.name = "环境A-新";
+        incomingA.updatedAt = a.updatedAt + 10000;
+        Env incomingC = Env.createRandom("环境C");
+
+        SyncFormat.Preview pv = SyncFormat.preview(
+                Arrays.asList(localA), Arrays.asList(incomingA, incomingC));
+        eq("preview new", pv.newCount, 1);
+        eq("preview conflict", pv.conflictCount, 1);
+        eq("preview newer", pv.importNewerCount, 1);
+
+        SyncFormat.MergeResult r = SyncFormat.merge(
+                Arrays.asList(localA), Arrays.asList(incomingA, incomingC),
+                SyncFormat.ConflictPolicy.KEEP_LOCAL);
+        eq("keep-local size", r.merged.size(), 2);
+        eq("keep-local name", r.merged.get(0).name, "环境A");
+
+        r = SyncFormat.merge(Arrays.asList(localA), Arrays.asList(incomingA),
+                SyncFormat.ConflictPolicy.OVERWRITE);
+        eq("overwrite name", r.merged.get(0).name, "环境A-新");
+        eq("overwrite count", r.overwritten, 1);
+
+        r = SyncFormat.merge(Arrays.asList(localA), Arrays.asList(incomingA),
+                SyncFormat.ConflictPolicy.COPY);
+        eq("copy size", r.merged.size(), 2);
+        check("copy new uuid", !r.merged.get(1).uuid.equals(a.uuid));
+        check("copy seed preserved", r.merged.get(1).seed == a.seed);
+
+        boolean threw = false;
+        try { SyncFormat.parseExport("{\"format\":\"other\",\"version\":1,\"environments\":[]}"); }
+        catch (Exception e) { threw = true; }
+        check("bad format rejected", threw);
+    }
+
+    static void testCrypto(String[] args) throws Exception {
+        System.out.println("== SyncCrypto ==");
+        String plain = SyncFormat.buildExport(
+                Collections.singletonList(Env.createRandom("加密环境")), false, "lite");
+        String enc = SyncCrypto.encrypt(plain, "test-password-123");
+        check("isEncrypted", SyncCrypto.isEncrypted(enc));
+        eq("decrypt roundtrip", SyncCrypto.decrypt(enc, "test-password-123"), plain);
+        boolean threw = false;
+        try { SyncCrypto.decrypt(enc, "wrong-password"); } catch (Exception e) { threw = true; }
+        check("wrong password rejected", threw);
+        // tamper
+        JSONObject o = new JSONObject(enc);
+        String data = o.getString("data");
+        o.put("data", (data.charAt(0) == 'A' ? 'B' : 'A') + data.substring(1));
+        threw = false;
+        try { SyncCrypto.decrypt(o.toString(), "test-password-123"); } catch (Exception e) { threw = true; }
+        check("tampered data rejected", threw);
+
+        // Cross-language sample exchange with the Python desktop app:
+        // args[0] = dir; write java-sample.fbrowser, decrypt python-sample if present.
+        if (args.length > 0) {
+            Path dir = Paths.get(args[0]);
+            Files.createDirectories(dir);
+            Env e = Env.createRandom("跨端样本");
+            e.proxyType = "socks5"; e.proxyHost = "1.2.3.4"; e.proxyPort = 1080;
+            e.proxyUser = "u"; e.proxyPass = "p";
+            String samplePlain = SyncFormat.buildExport(Collections.singletonList(e), false, "full");
+            Files.write(dir.resolve("java-sample.fbrowser"),
+                    SyncCrypto.encrypt(samplePlain, "cross-test-pw").getBytes(StandardCharsets.UTF_8));
+            Files.write(dir.resolve("java-sample-plain.json"),
+                    samplePlain.getBytes(StandardCharsets.UTF_8));
+            Path pySample = dir.resolve("python-sample.fbrowser");
+            if (Files.exists(pySample)) {
+                String decrypted = SyncCrypto.decrypt(
+                        new String(Files.readAllBytes(pySample), StandardCharsets.UTF_8),
+                        "cross-test-pw");
+                List<Env> envs = SyncFormat.parseExport(decrypted);
+                eq("python sample decrypts in java", envs.get(0).name, "Python样本");
+                eq("python sample proxy", envs.get(0).proxyType, "node");
+            } else {
+                System.out.println("  (no python sample yet, skipped)");
+            }
+        }
+    }
+
+    static void testLocalProxy() throws Exception {
+        System.out.println("== LocalProxy ==");
+        // Fake HTTP proxy upstream that records Proxy-Authorization and echoes.
+        final String[] seenAuth = {null};
+        ServerSocket fakeHttp = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"));
+        Thread httpThread = new Thread(() -> {
+            try (Socket s = fakeHttp.accept()) {
+                String head = LocalProxy.readHead(new BufferedInputStream(s.getInputStream()));
+                for (String line : head.split("\r\n")) {
+                    if (line.toLowerCase().startsWith("proxy-authorization")) seenAuth[0] = line;
+                }
+                if (head.startsWith("CONNECT")) {
+                    s.getOutputStream().write("HTTP/1.1 200 OK\r\n\r\n".getBytes());
+                    // echo one chunk back
+                    byte[] buf = new byte[64];
+                    int n = s.getInputStream().read(buf);
+                    if (n > 0) { s.getOutputStream().write(buf, 0, n); s.getOutputStream().flush(); }
+                    Thread.sleep(200);
+                }
+            } catch (Exception ignored) {}
+        });
+        httpThread.setDaemon(true);
+        httpThread.start();
+
+        LocalProxy lp = new LocalProxy("http", "127.0.0.1", fakeHttp.getLocalPort(), "user1", "pass1");
+        int port = lp.start();
+        try (Socket client = new Socket("127.0.0.1", port)) {
+            client.getOutputStream().write(
+                    "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n".getBytes());
+            String resp = LocalProxy.readHead(new BufferedInputStream(client.getInputStream()));
+            check("CONNECT via local proxy 200", resp.contains("200"));
+            client.getOutputStream().write("ping".getBytes());
+            client.getOutputStream().flush();
+            byte[] buf = new byte[4];
+            int off = 0;
+            client.setSoTimeout(3000);
+            while (off < 4) {
+                int n = client.getInputStream().read(buf, off, 4 - off);
+                if (n < 0) break;
+                off += n;
+            }
+            eq("echo through tunnel", new String(buf, 0, off), "ping");
+        }
+        lp.stop();
+        fakeHttp.close();
+        check("proxy auth header sent", seenAuth[0] != null
+                && seenAuth[0].contains(Base64.getEncoder()
+                    .encodeToString("user1:pass1".getBytes(StandardCharsets.UTF_8))));
+
+        // Fake SOCKS5 upstream with auth.
+        ServerSocket fakeSocks = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"));
+        final boolean[] socksAuthOk = {false};
+        Thread socksThread = new Thread(() -> {
+            try (Socket s = fakeSocks.accept()) {
+                InputStream in = s.getInputStream();
+                OutputStream out = s.getOutputStream();
+                int ver = in.read(); int nMethods = in.read();
+                byte[] methods = in.readNBytes(nMethods);
+                out.write(new byte[]{0x05, 0x02}); out.flush();
+                int aver = in.read(); int ulen = in.read();
+                String user = new String(in.readNBytes(ulen));
+                int plen = in.read();
+                String pass = new String(in.readNBytes(plen));
+                socksAuthOk[0] = user.equals("su") && pass.equals("sp");
+                out.write(new byte[]{0x01, 0x00}); out.flush();
+                byte[] reqHead = in.readNBytes(4);
+                int hlen = in.read();
+                in.readNBytes(hlen + 2);
+                out.write(new byte[]{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 80});
+                out.flush();
+                byte[] buf = new byte[64];
+                int n = in.read(buf);
+                if (n > 0) { out.write(buf, 0, n); out.flush(); }
+                Thread.sleep(200);
+            } catch (Exception ignored) {}
+        });
+        socksThread.setDaemon(true);
+        socksThread.start();
+
+        LocalProxy lp2 = new LocalProxy("socks5", "127.0.0.1", fakeSocks.getLocalPort(), "su", "sp");
+        int port2 = lp2.start();
+        try (Socket client = new Socket("127.0.0.1", port2)) {
+            client.getOutputStream().write(
+                    "CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\n\r\n".getBytes());
+            String resp = LocalProxy.readHead(new BufferedInputStream(client.getInputStream()));
+            check("CONNECT via socks5 upstream 200", resp.contains("200"));
+        }
+        lp2.stop();
+        fakeSocks.close();
+        check("socks5 auth sent", socksAuthOk[0]);
+    }
+
+    static void testLocalProxyParsing() throws Exception {
+        String[] hp = LocalProxy.splitHostPort("example.com:443", 80);
+        eq("splitHostPort host", hp[0], "example.com");
+        eq("splitHostPort port", hp[1], "443");
+        hp = LocalProxy.splitHostPort("[::1]:8443", 80);
+        eq("splitHostPort ipv6", hp[0], "::1");
+        String[] abs = LocalProxy.parseAbsolute("http://user@Example.com:8080/path?q=1");
+        eq("parseAbsolute host", abs[0], "Example.com");
+        eq("parseAbsolute port", abs[1], "8080");
+        eq("parseAbsolute path", abs[2], "/path?q=1");
+        String head = LocalProxy.readHead(new ByteArrayInputStream(
+                "GET / HTTP/1.1\r\nHost: a.com\r\n\r\nBODY".getBytes(StandardCharsets.US_ASCII)));
+        check("readHead stops at header end", head.endsWith("Host: a.com"));
+    }
+
+    static void testCustomIdentity() throws Exception {
+        System.out.println("== Custom identity (region/tz/language/device) ==");
+        Env e = Env.createRandom("自定义环境");
+
+        // region presets align timezone + language + languages as a set
+        for (int i = 0; i < Env.REGION_PRESETS.length; i++) {
+            e.applyRegionPreset(i);
+            eq("preset tz " + Env.REGION_PRESETS[i][0], e.timezone, Env.REGION_PRESETS[i][4]);
+            eq("preset lang " + Env.REGION_PRESETS[i][0], e.language, Env.REGION_PRESETS[i][2]);
+            eq("preset languages " + Env.REGION_PRESETS[i][0], e.languages, Env.REGION_PRESETS[i][3]);
+            check("preset tz valid " + Env.REGION_PRESETS[i][0],
+                    Env.isValidTimezone(e.timezone));
+            check("preset no warning " + Env.REGION_PRESETS[i][0],
+                    Env.consistencyWarning(e.language, e.timezone) == null);
+            eq("preset index roundtrip " + Env.REGION_PRESETS[i][0],
+                    e.regionPresetIndex(), i);
+        }
+        // required presets exist
+        String[] requiredTz = {"America/New_York", "America/Chicago",
+                "America/Los_Angeles", "Asia/Tokyo", "Asia/Singapore",
+                "Asia/Hong_Kong", "Asia/Taipei", "Asia/Shanghai",
+                "Europe/London", "Europe/Berlin", "Australia/Sydney"};
+        for (String tz : requiredTz) {
+            boolean found = false;
+            for (String[] r : Env.REGION_PRESETS) if (r[4].equals(tz)) found = true;
+            check("required preset " + tz, found);
+        }
+
+        // timezone validation
+        check("tz Asia/Tokyo valid", Env.isValidTimezone("Asia/Tokyo"));
+        check("tz UTC valid", Env.isValidTimezone("UTC"));
+        check("tz garbage invalid", !Env.isValidTimezone("Tokyo/Asia"));
+        check("tz empty invalid", !Env.isValidTimezone(""));
+        check("tz offset invalid", !Env.isValidTimezone("+09:00"));
+
+        // language validation + languages generation
+        check("lang ja-JP valid", Env.isValidLanguage("ja-JP"));
+        check("lang zh-Hant-TW valid", Env.isValidLanguage("zh-Hant-TW"));
+        check("lang garbage invalid", !Env.isValidLanguage("ja_JP!"));
+        eq("languagesFor ja-JP", Env.languagesFor("ja-JP"), "ja-JP,ja,en-US,en");
+        eq("languagesFor zh-CN", Env.languagesFor("zh-CN"), "zh-CN,zh");
+        eq("languagesFor en-US", Env.languagesFor("en-US"), "en-US,en");
+        eq("languagesFor fr-FR", Env.languagesFor("fr-FR"), "fr-FR,fr,en-US,en");
+
+        // consistency warning fires only on clear mismatch
+        check("warn ja + New_York",
+                Env.consistencyWarning("ja-JP", "America/New_York") != null);
+        check("no warn ja + Tokyo",
+                Env.consistencyWarning("ja-JP", "Asia/Tokyo") == null);
+        check("no warn en-US + Chicago",
+                Env.consistencyWarning("en-US", "America/Chicago") == null);
+        check("warn zh-HK + Taipei",
+                Env.consistencyWarning("zh-HK", "Asia/Taipei") != null);
+
+        // device templates apply as a set, never the real device
+        long seedBefore = e.seed;
+        for (int i = 0; i < Env.deviceTemplateLabels().length; i++) {
+            e.applyDeviceTemplate(i);
+            eq("device index roundtrip " + i, e.deviceTemplateIndex(), i);
+            check("device not Ace 2 Pro " + i,
+                    !e.model.equals("PJA110") && !e.model.contains("Ace 2"));
+            check("device UA has model " + i, e.userAgent.contains(e.model));
+            check("device screen sane " + i,
+                    e.screenWidth >= 300 && e.screenHeight > e.screenWidth);
+        }
+        check("device template keeps seed", e.seed == seedBefore);
+
+        // custom values survive sync export/import roundtrip
+        e.applyRegionPreset(3); // jp
+        e.timezone = "Asia/Tokyo";
+        e.language = "ja-JP";
+        e.languages = Env.languagesFor("ja-JP");
+        e.applyDeviceTemplate(0); // Pixel 8
+        e.screenWidth = 400;
+        e.dpr = 2.5;
+        e.hardwareConcurrency = 6;
+        e.deviceMemory = 4;
+        e.webglRenderer = "ANGLE (Custom, Test GPU, OpenGL ES 3.2)";
+        e.seed = 1234567890123L;
+        e.userAgent = e.buildUserAgent();
+        long before = e.updatedAt;
+        Thread.sleep(2);
+        e.touch();
+        check("touch updates updatedAt", e.updatedAt >= before);
+        String plain = SyncFormat.buildExport(
+                Collections.singletonList(e), false, "lite");
+        Env back = SyncFormat.parseExport(plain).get(0);
+        eq("custom tz roundtrip", back.timezone, "Asia/Tokyo");
+        eq("custom lang roundtrip", back.language, "ja-JP");
+        eq("custom languages roundtrip", back.languages, "ja-JP,ja,en-US,en");
+        eq("custom model roundtrip", back.model, e.model);
+        eq("custom screen roundtrip", back.screenWidth, 400);
+        check("custom dpr roundtrip", back.dpr == 2.5);
+        eq("custom cores roundtrip", back.hardwareConcurrency, 6);
+        check("custom mem roundtrip", back.deviceMemory == 4);
+        eq("custom webgl roundtrip", back.webglRenderer, e.webglRenderer);
+        check("custom seed roundtrip", back.seed == 1234567890123L);
+        eq("custom UA roundtrip", back.userAgent, e.userAgent);
+    }
+
+    static void testFingerprintScript() {
+        System.out.println("== FingerprintScript ==");
+        Env e = Env.createRandom("脚本环境");
+        String js = FingerprintScript.build(e);
+        check("script has UA", js.contains(e.model));
+        check("script has timezone", js.contains(e.timezone));
+        check("script kills WebRTC", js.contains("RTCPeerConnection"));
+        check("script canvas noise", js.contains("getImageData"));
+        check("script webgl", js.contains("37445"));
+        check("script native toString mask", js.contains("[native code]"));
+        // timezone completeness (v0.2.1): default-zone Intl constructor +
+        // full Date local-time surface, not just resolvedOptions/offset
+        check("script tz DTF constructor", js.contains("function DateTimeFormat()"));
+        check("script tz DTF default zone", js.contains("opts.timeZone=TZ"));
+        check("script tz DTF default locale", js.contains("locales=LANG"));
+        check("script tz DTF prototype", js.contains("DateTimeFormat.prototype=OrigDTF.prototype"));
+        check("script tz supportedLocalesOf", js.contains("supportedLocalesOf"));
+        check("script tz offset DST-aware", js.contains("offsetMinAt"));
+        check("script tz getTimezoneOffset", js.contains("DP.getTimezoneOffset"));
+        check("script tz Date.toString", js.contains("DP.toString=mark(function toString()"));
+        check("script tz Date.toDateString", js.contains("DP.toDateString"));
+        check("script tz Date.toTimeString", js.contains("DP.toTimeString"));
+        check("script tz toLocaleString", js.contains("DP.toLocaleString"));
+        check("script tz toLocaleDateString", js.contains("DP.toLocaleDateString"));
+        check("script tz toLocaleTimeString", js.contains("DP.toLocaleTimeString"));
+        check("script tz GMT offset format", js.contains("gmtStr"));
+        check("script tz local getters", js.contains("getFullYear:'y'") && js.contains("getHours:'h'"));
+        check("script tz local setters", js.contains("DP.setHours") && js.contains("DP.setFullYear"));
+        check("script tz wallToUtc DST", js.contains("wallToUtc"));
+        String selfCheck = SelfCheck.html(e, true, "lite版");
+        check("selfcheck tz intl row", selfCheck.contains("时区①"));
+        check("selfcheck tz toString row", selfCheck.contains("时区②"));
+        check("selfcheck tz offset row", selfCheck.contains("时区③"));
+        check("selfcheck tz format row", selfCheck.contains("时区④"));
+        check("selfcheck ip-location note", selfCheck.contains("出口 IP"));
+        check("selfcheck accept-language row", selfCheck.contains("Accept-Language")
+                && selfCheck.contains("无法改写"));
+        String selfCheck2 = SelfCheck.html(e, true, "full版", "143.0.7499.34");
+        check("selfcheck real webview version", selfCheck2.contains("143.0.7499.34"));
+        check("selfcheck env chrome version", selfCheck2.contains(e.chromeVersion));
+
+        // chrome version alignment to real WebView (v0.2.1)
+        check("chromeMajorOf", Env.chromeMajorOf("130.0.6723.103") == 130);
+        check("chromeMajorOf bad", Env.chromeMajorOf("abc") == -1
+                && Env.chromeMajorOf(null) == -1);
+        check("isValidChromeVersion", Env.isValidChromeVersion("143.0.7499.34")
+                && !Env.isValidChromeVersion("143")
+                && !Env.isValidChromeVersion("x.y.z")
+                && !Env.isValidChromeVersion(null));
+        Env ae = Env.createRandom("对齐环境");
+        String modelBefore = ae.model, androidBefore = ae.androidVersion;
+        long seedBefore2 = ae.seed;
+        check("align changes version", ae.alignChromeVersion("143.0.7499.34"));
+        eq("align chromeVersion", ae.chromeVersion, "143.0.7499.34");
+        check("align UA follows", ae.userAgent.contains("Chrome/143.0.7499.34"));
+        check("align keeps model/android/seed", ae.model.equals(modelBefore)
+                && ae.androidVersion.equals(androidBefore) && ae.seed == seedBefore2);
+        check("align idempotent", !ae.alignChromeVersion("143.0.7499.34"));
+        check("align rejects garbage", !ae.alignChromeVersion("not-a-version")
+                && ae.chromeVersion.equals("143.0.7499.34"));
+        String ajs = FingerprintScript.build(ae);
+        check("script UA-CH major aligned", ajs.contains("cvm:'143'"));
+    }
+
+    static void testAccountExperience() throws Exception {
+        System.out.println("== AccountLogic / groups / quota / approval ==");
+        // platform presets + default Muse
+        Env fresh = Env.createRandom("新账号");
+        eq("default platform Muse", fresh.platformTag, "Muse");
+        eq("default home muse.ai", fresh.homeUrl, "https://muse.ai/");
+        eq("gemini home", AccountLogic.homeUrlForPlatform("Gemini"),
+                "https://gemini.google.com/");
+        eq("chatgpt home", AccountLogic.homeUrlForPlatform("ChatGPT"),
+                "https://chatgpt.com/");
+        eq("custom home empty", AccountLogic.homeUrlForPlatform("Foo"), "");
+
+        // keep-alive LRU
+        AccountLogic.KeepAlivePool pool = new AccountLogic.KeepAlivePool(3);
+        check("pool evict none under cap", pool.touch("a").isEmpty()
+                && pool.touch("b").isEmpty() && pool.touch("c").isEmpty());
+        pool.touch("a"); // a now most-recent
+        eq("pool evicts LRU b", pool.touch("d").toString(), "[b]");
+        check("pool keeps touched", pool.contains("a") && pool.contains("d")
+                && !pool.contains("b"));
+        eq("pool shrink evicts oldest", pool.setCapacity(1).toString(), "[c, a]");
+        check("pool cap clamp low", AccountLogic.KeepAlivePool.clampCapacity(0) == 1);
+        check("pool cap clamp high", AccountLogic.KeepAlivePool.clampCapacity(99) == 5);
+        AccountLogic.KeepAlivePool single = new AccountLogic.KeepAlivePool(1);
+        single.touch("x");
+        eq("single mode evicts previous", single.touch("y").toString(), "[x]");
+
+        // proxy isolation policy
+        Env direct1 = Env.createRandom("d1"), direct2 = Env.createRandom("d2");
+        check("direct same egress", AccountLogic.canRunInBackground(direct1, direct2));
+        Env socks = Env.createRandom("s1");
+        socks.proxyType = "socks5"; socks.proxyHost = "1.2.3.4"; socks.proxyPort = 1080;
+        Env socksSame = Env.createRandom("s2");
+        socksSame.proxyType = "socks5"; socksSame.proxyHost = "1.2.3.4";
+        socksSame.proxyPort = 1080;
+        Env socksDiff = Env.createRandom("s3");
+        socksDiff.proxyType = "socks5"; socksDiff.proxyHost = "5.6.7.8";
+        socksDiff.proxyPort = 1080;
+        check("same socks parallel ok", AccountLogic.canRunInBackground(socksSame, socks));
+        check("diff socks must pause", !AccountLogic.canRunInBackground(socksDiff, socks));
+        check("socks vs direct must pause", !AccountLogic.canRunInBackground(socks, direct1));
+        Env node1 = Env.createRandom("n1");
+        node1.proxyType = "node"; node1.proxyLink = "vless://a@example.com:443";
+        Env node2 = Env.createRandom("n2");
+        node2.proxyType = "node"; node2.proxyLink = "vless://a@example.com:443";
+        Env node3 = Env.createRandom("n3");
+        node3.proxyType = "node"; node3.proxyLink = "vless://b@example.com:443";
+        check("same node parallel ok", AccountLogic.canRunInBackground(node2, node1));
+        check("diff node must pause", !AccountLogic.canRunInBackground(node3, node1));
+
+        // search / platform filter / sort
+        Env m1 = Env.createRandom("Muse一号");
+        Env g1 = Env.createRandom("Gemini一号");
+        AccountLogic.applyPlatformPreset(g1, "Gemini");
+        Env c1 = Env.createRandom("GPT一号");
+        AccountLogic.applyPlatformPreset(c1, "ChatGPT");
+        c1.pinned = true;
+        m1.lastActiveAt = 3000; g1.lastActiveAt = 2000; c1.lastActiveAt = 1000;
+        List<Env> all = Arrays.asList(m1, g1, c1);
+        eq("filter Muse", AccountLogic.filterAndSort(all, "", "Muse", 0).size(), 1);
+        eq("filter Gemini", AccountLogic.filterAndSort(all, "", "Gemini", 0)
+                .get(0).name, "Gemini一号");
+        eq("search by name", AccountLogic.filterAndSort(all, "GPT", "全部", 0).size(), 1);
+        List<Env> sorted = AccountLogic.filterAndSort(all, "", "全部",
+                AccountLogic.SORT_RECENT);
+        eq("pinned first then recent", sorted.get(0).name + "," + sorted.get(1).name,
+                "GPT一号,Muse一号");
+        eq("platform counts", AccountLogic.platformCounts(all).get("全部"), 3);
+
+        // quota page presets (v0.3.1): none preset (subscriptions
+        // redirects to help centre, no numbers) — manual entry
+        eq("muse quota home", AccountLogic.quotaUrlForPlatform("Muse"),
+                "https://muse.ai/");
+        eq("gemini quota empty", AccountLogic.quotaUrlForPlatform("Gemini"), "");
+        eq("chatgpt quota empty", AccountLogic.quotaUrlForPlatform("ChatGPT"), "");
+        Env freshQ = Env.createRandom("新号");
+        eq("fresh quota url home", freshQ.quotaUrl, "https://muse.ai/");
+        check("fresh muse regex preset",
+                freshQ.quotaRegex.contains("已使用"));
+        check("fresh quota numbers unset", freshQ.quotaRemaining < 0
+                && freshQ.quotaUsed < 0 && freshQ.quotaTotal < 0);
+        eq("fresh quota summary 未录入", AccountLogic.quotaSummary(freshQ),
+                "额度未录入");
+        AccountLogic.applyPlatformPreset(freshQ, "Gemini");
+        eq("switch platform quota url still empty", freshQ.quotaUrl, "");
+        freshQ.quotaUrl = "https://example.com/my-usage";
+        AccountLogic.applyPlatformPreset(freshQ, "Muse");
+        eq("hand-filled quota url kept", freshQ.quotaUrl,
+                "https://example.com/my-usage");
+        check("hint muse usage panel",
+                AccountLogic.quotaPageHint("Muse").contains("使用情况"));
+        check("hint gemini manual",
+                AccountLogic.quotaPageHint("Gemini").contains("手动录入"));
+        check("hint chatgpt manual",
+                AccountLogic.quotaPageHint("ChatGPT").contains("手动录入"));
+        // regex templates extract from sample wordings (examples only)
+        check("template muse used pct", AccountLogic.extractQuota(
+                "免费版 已使用 0%", null,
+                AccountLogic.QUOTA_REGEX_TEMPLATES[0][1]) == 0);
+        check("template remaining pct", AccountLogic.extractQuota(
+                "Usage remaining 42% this week", null,
+                AccountLogic.QUOTA_REGEX_TEMPLATES[1][1]) == 42);
+        check("template x/y", AccountLogic.extractQuota(
+                "额度 30/100 次", null,
+                AccountLogic.QUOTA_REGEX_TEMPLATES[3][1]) == 30);
+        // Muse usage panel sample (real-device screenshot wording)
+        String panel = "使用情况 免费版 已使用 0% / 周限额重置时间：1月6日 "
+                + "额外的使用额度 已使用 0%（剩余 10 亿个词元）从不过期";
+        AccountLogic.MuseUsage usage = AccountLogic.parseMuseUsage(panel);
+        check("muse usage parsed", usage != null && usage.usedPct == 0);
+        eq("muse usage reset", usage.resetText, "1月6日");
+        eq("muse usage extra", usage.extraText, "剩余 10 亿个词元");
+        Env mu = Env.createRandom("Muse用量号");
+        AccountLogic.applyMuseUsage(mu, usage, 1767225600000L);
+        check("muse usage applied", mu.quotaUsed == 0
+                && mu.quotaRemaining == 100 && mu.quotaTotal == 100
+                && "%".equals(mu.quotaUnit) && mu.quotaResetAt > 0
+                && mu.quotaNote.contains("1月6日")
+                && mu.quotaNote.contains("10 亿个词元"));
+        AccountLogic.MuseUsage en = AccountLogic.parseMuseUsage(
+                "Free plan used 37.5% / weekly limit resets Jan 6");
+        check("muse usage english", en != null && en.usedPct == 37.5);
+        check("muse usage absent null",
+                AccountLogic.parseMuseUsage("帮助中心") == null);
+
+        // quota logic
+        Env q = Env.createRandom("额度号");
+        check("quota unset not low", !AccountLogic.quotaLow(q));
+        q.quotaTotal = 100; q.quotaUsed = 95;
+        check("quota derived remaining", AccountLogic.effectiveRemaining(q) == 5);
+        check("quota low under 10pct", AccountLogic.quotaLow(q));
+        q.quotaRemaining = 50;
+        check("quota explicit remaining wins", !AccountLogic.quotaLow(q));
+        q.quotaThreshold = 60;
+        check("quota low by threshold", AccountLogic.quotaLow(q));
+        check("quota summary unit", AccountLogic.quotaSummary(q).contains("%"));
+
+        // quota extraction rules on local HTML samples
+        String html = "<html><body><div class='usage'>已用 80%</div>"
+                + "<div id='remain'>剩余 1,234 tokens</div>"
+                + "<script>var x=999;</script></body></html>";
+        check("extract by #id", AccountLogic.extractQuota(html, "#remain", null) == 1234);
+        check("extract by .class regex", AccountLogic.extractQuota(
+                html, ".usage", "(\\d+)%") == 80);
+        check("extract regex on text", AccountLogic.extractQuota(
+                "剩余: 42.5 %", null, "剩余:\\s*([0-9.]+)") == 42.5);
+        check("extract no match null", AccountLogic.extractQuota(
+                html, "#missing", null) == null);
+        check("extract bad regex null", AccountLogic.extractQuota(
+                "abc 12", null, "([") == null);
+        check("extract script stripped", AccountLogic.extractQuota(
+                html, null, "999") == null);
+
+        // broadcast fill script: probes inputs, never sends
+        String fill = AccountLogic.broadcastFillScript("你好 '世界'\n第二行");
+        check("fill probes textarea", fill.contains("textarea"));
+        check("fill probes contenteditable", fill.contains("contenteditable"));
+        check("fill probes ProseMirror", fill.contains("ProseMirror"));
+        check("fill fires input event", fill.contains("InputEvent"));
+        check("fill escapes quote", fill.contains("\\'"));
+        check("fill never clicks", !fill.contains(".click("));
+        check("fill never Enter", !fill.contains("Enter"));
+        String qscript = AccountLogic.quotaExtractScript("#remain");
+        check("quota script selector", qscript.contains("querySelector"));
+
+        // approval detection: matcher + read-only script
+        List<String> kws = AccountLogic.parseKeywords("允许,批准,Allow,Approve");
+        check("approval exact 允许", AccountLogic.approvalMatches("允许", "", kws));
+        check("approval exact Allow", AccountLogic.approvalMatches("Allow", "", kws));
+        check("approval long label needs context",
+                !AccountLogic.approvalMatches("允许访问", "普通页面", kws));
+        check("approval long label with context", AccountLogic.approvalMatches(
+                "允许访问", "此操作需要审批确认", kws));
+        check("approval reject unrelated", !AccountLogic.approvalMatches(
+                "发送", "审批", kws));
+        String ascript = AccountLogic.approvalDetectScript(
+                AccountLogic.DEFAULT_APPROVAL_KEYWORDS);
+        check("approval script probes buttons", ascript.contains("button"));
+        check("approval script never clicks", !ascript.contains(".click(")
+                && !ascript.contains("dispatchEvent"));
+
+        // account fields + groups sync round-trip
+        Env acc = Env.createRandom("同步账号");
+        AccountLogic.applyPlatformPreset(acc, "Gemini");
+        acc.pinned = true;
+        acc.quotaRemaining = 33; acc.quotaUsed = 67; acc.quotaTotal = 100;
+        acc.quotaUnit = "%"; acc.quotaResetAt = 123456789L;
+        acc.quotaUrl = "https://example.com/usage";
+        acc.quotaSelector = "#remain"; acc.quotaRegex = "(\\d+)";
+        acc.quotaThreshold = 10; acc.approvalPendingAt = 987654321L;
+        GroupChat grp = GroupChat.create("跨平台群");
+        grp.memberUuids.add(acc.uuid);
+        grp.memberUuids.add(m1.uuid);
+        grp.addMessage("我", "大家好");
+        String exported = SyncFormat.buildExport(
+                Arrays.asList(acc), false, "full", Arrays.asList(grp), true);
+        List<Env> back = SyncFormat.parseExport(exported);
+        eq("sync platform", back.get(0).platformTag, "Gemini");
+        eq("sync home", back.get(0).homeUrl, "https://gemini.google.com/");
+        check("sync pinned", back.get(0).pinned);
+        check("sync quota fields", back.get(0).quotaRemaining == 33
+                && back.get(0).quotaUsed == 67 && back.get(0).quotaTotal == 100
+                && back.get(0).quotaResetAt == 123456789L
+                && back.get(0).quotaThreshold == 10);
+        check("sync approval pending", back.get(0).approvalPendingAt == 987654321L);
+        List<GroupChat> groupsBack = SyncFormat.parseGroups(exported);
+        eq("sync groups count", groupsBack.size(), 1);
+        eq("sync group members", groupsBack.get(0).memberUuids.size(), 2);
+        eq("sync group messages", groupsBack.get(0).messages.size(), 1);
+        eq("sync group msg text", groupsBack.get(0).messages.get(0).text, "大家好");
+
+        // old-format import: no account / no groups -> defaults
+        JSONObject oldRoot = new JSONObject(exported);
+        oldRoot.getJSONArray("environments").getJSONObject(0).remove("account");
+        oldRoot.remove("groups");
+        List<Env> oldBack = SyncFormat.parseExport(oldRoot.toString());
+        eq("old import platform blank", oldBack.get(0).platformTag, "");
+        check("old import quota unset", oldBack.get(0).quotaRemaining == -1);
+        eq("old import unit default", oldBack.get(0).quotaUnit, "%");
+        check("old import no groups", SyncFormat.parseGroups(oldRoot.toString()).isEmpty());
+
+        // group merge: dedupe messages, newer definition wins
+        GroupChat local = GroupChat.create("本地群");
+        local.uuid = grp.uuid;
+        local.addMessage("我", "本地消息");
+        local.updatedAt = 1000;
+        GroupChat incoming = GroupChat.fromJson(grp.toJson(true));
+        incoming.updatedAt = 2000;
+        incoming.name = "新群名";
+        List<GroupChat> localGroups = new ArrayList<>(Arrays.asList(local));
+        int[] stats = GroupChat.mergeInto(localGroups, Arrays.asList(incoming));
+        eq("group merge updated", stats[1], 1);
+        eq("group merge newer name", localGroups.get(0).name, "新群名");
+        eq("group merge messages union", localGroups.get(0).messages.size(), 2);
+        check("group history export", localGroups.get(0)
+                .exportHistoryText().contains("大家好"));
+    }
+    static void testQuotaAutoAndHome() {
+        System.out.println("== Quota auto-fetch / home url ==");
+        long now = 1_800_000_000_000L;
+        // throttle: first fetch due, within 60s not due, after due
+        check("auto due first", AccountLogic.quotaAutoDue(true, "Muse", now, 0, 0, false));
+        check("auto throttled 30s", !AccountLogic.quotaAutoDue(true, "Muse", now, now - 30_000, 0, false));
+        check("auto due 61s", AccountLogic.quotaAutoDue(true, "Muse", now, now - 61_000, 0, false));
+        check("auto force bypass throttle", AccountLogic.quotaAutoDue(true, "Muse", now, now - 5_000, 0, true));
+        check("auto disabled", !AccountLogic.quotaAutoDue(false, "Muse", now, 0, 0, false));
+        check("auto gemini no", !AccountLogic.quotaAutoDue(true, "Gemini", now, 0, 0, true));
+        check("auto chatgpt no", !AccountLogic.quotaAutoDue(true, "ChatGPT", now, 0, 0, true));
+        // failure backoff 5min; force after 60s allowed (post-login retry)
+        check("fail backoff", !AccountLogic.quotaAutoDue(true, "Muse", now, now - 120_000, now - 120_000, false));
+        check("fail force too soon", !AccountLogic.quotaAutoDue(true, "Muse", now, now - 30_000, now - 30_000, true));
+        check("fail force after 61s", AccountLogic.quotaAutoDue(true, "Muse", now, now - 61_000, now - 61_000, true));
+        check("fail backoff expired", AccountLogic.quotaAutoDue(true, "Muse", now, now - 400_000, now - 400_000, false));
+        // egress consistency: only own egress may fetch
+        Env a = Env.createRandom("A"); a.proxyType = "node";
+        a.proxyLink = "vless://u@a.com:443?security=tls";
+        Env b = Env.createRandom("B"); b.proxyType = "node";
+        b.proxyLink = "vless://u@b.com:443?security=tls";
+        Env d = Env.createRandom("D"); d.proxyType = "none";
+        check("egress own ok", AccountLogic.quotaFetchEgressOk(a, AccountLogic.proxyKey(a)));
+        check("egress other blocked", !AccountLogic.quotaFetchEgressOk(a, AccountLogic.proxyKey(b)));
+        check("egress direct vs node blocked", !AccountLogic.quotaFetchEgressOk(d, AccountLogic.proxyKey(a)));
+        check("egress null applied blocked", !AccountLogic.quotaFetchEgressOk(a, null));
+        // bar levels green/yellow/red/unknown
+        Env q = Env.createRandom("Q");
+        check("bar unknown", AccountLogic.quotaBarLevel(q) == -1);
+        q.quotaTotal = 100; q.quotaRemaining = 80; q.quotaUsed = 20;
+        check("bar green", AccountLogic.quotaBarLevel(q) == 0);
+        q.quotaRemaining = 20;
+        check("bar yellow", AccountLogic.quotaBarLevel(q) == 1);
+        q.quotaRemaining = 5;
+        check("bar red", AccountLogic.quotaBarLevel(q) == 2);
+        check("fraction", Math.abs(AccountLogic.quotaRemainingFraction(q) - 0.05) < 1e-9);
+        // updated label
+        q.quotaUpdatedAt = now; q.quotaFetchFailedAt = 0;
+        check("label updated", AccountLogic.quotaUpdatedLabel(q).startsWith("额度更新于 "));
+        q.quotaFetchFailedAt = now + 1000;
+        check("label failed", AccountLogic.quotaUpdatedLabel(q).startsWith("额度获取失败 "));
+        // home url: configured > preset > empty; self-check never home/last
+        Env old = Env.createRandom("旧账号");
+        old.platformTag = "Muse"; old.homeUrl = "";
+        eq("home preset fallback", AccountLogic.effectiveHomeUrl(old), "https://muse.ai/");
+        old.homeUrl = "https://example.com/home";
+        eq("home configured wins", AccountLogic.effectiveHomeUrl(old), "https://example.com/home");
+        old.homeUrl = AccountLogic.SELF_CHECK_URL;
+        eq("home selfcheck rejected", AccountLogic.effectiveHomeUrl(old), "https://muse.ai/");
+        Env custom = Env.createRandom("自定义");
+        custom.platformTag = ""; custom.homeUrl = "";
+        eq("home custom empty", AccountLogic.effectiveHomeUrl(custom), "");
+        old.homeUrl = ""; old.lastUrl = AccountLogic.SELF_CHECK_URL;
+        eq("last selfcheck -> home", AccountLogic.sanitizeLastUrl(old), "https://muse.ai/");
+        old.lastUrl = "https://muse.ai/chat/abc";
+        eq("last real kept", AccountLogic.sanitizeLastUrl(old), "https://muse.ai/chat/abc");
+        old.lastUrl = "about:blank";
+        eq("last about -> home", AccountLogic.sanitizeLastUrl(old), "https://muse.ai/");
+        check("isMuseUrl", AccountLogic.isMuseUrl("https://muse.ai/chat")
+                && !AccountLogic.isMuseUrl("https://gemini.google.com/"));
+        // scripts: multi-strategy entries, blacklist first, JSON diag
+        String step = AccountLogic.museAutoUsageStepScript();
+        check("step clicks settings/general", step.contains("设置") && step.contains("通用")
+                && step.contains("settings") && step.contains("general"));
+        check("step whitelist chain", step.contains("更多")
+                && step.contains("使用情况") && step.contains("'more'")
+                && step.indexOf("{k:'more'") < step.indexOf("{k:'settings'")
+                && step.indexOf("{k:'settings'") < step.indexOf("{k:'general'"));
+        check("step blacklist first", step.contains("BLACK")
+                && step.contains("允许") && step.contains("移除")
+                && step.contains("创建") && step.contains("编辑")
+                && step.contains("BLACK.test(c.t))continue"));
+        check("step usage detect json", step.contains("已使用")
+                && step.contains("JSON.stringify") && step.contains("'usage'"));
+        // 2026-12-30: icon fallback clicked unrelated elements on a real
+        // device （移除/创建空间）; it must never come back.
+        check("step NO icon fallback", !step.contains("qmTried")
+                && !step.contains("img,svg") && !step.contains("'icon'"));
+        check("step exact match only", step.contains("toLowerCase()===st.w[k]")
+                && !step.contains("indexOf(tg.w"));
+        check("step no account/profile guessing", !step.contains("个人资料")
+                && !step.contains("'account'"));
+        check("step scrolls panel", step.contains("scrollDown"));
+        // API direct-read: sniff learn, parse multi-shape, sanitize
+        String sniff = AccountLogic.museApiSniffScript();
+        check("sniff wraps fetch+xhr readonly", sniff.contains("window.fetch")
+                && sniff.contains("XMLHttpRequest") && sniff.contains("__qmApiLog")
+                && sniff.contains("usage|subscription|quota"));
+        check("sniff same origin path only", sniff.contains("x.origin!==location.origin")
+                && sniff.contains("x.pathname"));
+        check("api path filter", AccountLogic.isUsageApiPath("/api/usage/summary")
+                && AccountLogic.isUsageApiPath("/v1/subscription")
+                && !AccountLogic.isUsageApiPath("/api/chat/list"));
+        eq("api path sanitize", AccountLogic.sanitizeApiPath(
+                "/api/usage?token=secret&x=1#frag"), "/api/usage");
+        AccountLogic.MuseUsage au = AccountLogic.parseMuseUsageJson(
+                "{\"usedPercent\":12.5,\"resetAt\":\"2027-01-06T00:00:00Z\","
+                + "\"extraRemaining\":1000000000}");
+        check("api parse percent", au != null && au.usedPct == 12.5
+                && "1月6日".equals(au.resetText)
+                && au.extraText.contains("10 亿"));
+        au = AccountLogic.parseMuseUsageJson("{\"remainingPercent\":80}");
+        check("api parse remaining", au != null && au.usedPct == 20);
+        au = AccountLogic.parseMuseUsageJson(
+                "{\"usedTokens\":250,\"totalTokens\":1000}");
+        check("api parse used/total", au != null && au.usedPct == 25);
+        au = AccountLogic.parseMuseUsageJson("{\"usageFraction\":0.3}");
+        check("api parse fraction", au != null && Math.abs(au.usedPct - 30) < 1e-9);
+        check("api parse no numbers null",
+                AccountLogic.parseMuseUsageJson("{\"plan\":\"free\"}") == null);
+        String direct = AccountLogic.museApiFetchScript("/api/usage");
+        check("api direct fetch", direct.contains("fetch(")
+                && direct.contains("credentials:'include'")
+                && direct.contains("__qmApiResult"));
+        check("step picks api body first", step.contains("__qmApiBody")
+                && step.contains("'api'"));
+        check("step login needs password", step.contains("input[type=password]"));
+        String watch = AccountLogic.museUsageWatchScript();
+        check("watch observer readonly", watch.contains("MutationObserver")
+                && !watch.contains(".click("));
+        // old account without platform tag is still a Muse account
+        Env legacy = Env.createRandom("老账号");
+        legacy.platformTag = ""; legacy.homeUrl = "";
+        legacy.lastUrl = "https://muse.ai/chat/abc";
+        check("legacy muse by lastUrl", AccountLogic.isMuseAccount(legacy));
+        legacy.lastUrl = ""; legacy.homeUrl = "https://muse.ai/";
+        check("legacy muse by homeUrl", AccountLogic.isMuseAccount(legacy));
+        legacy.homeUrl = "https://example.com/"; legacy.quotaUrl = "";
+        check("custom not muse", !AccountLogic.isMuseAccount(legacy));
+        legacy.platformTag = "Muse"; legacy.homeUrl = "";
+        check("tagged muse", AccountLogic.isMuseAccount(legacy));
+        // short first retries: 15s / 30s / 5min
+        check("retry delays", AccountLogic.quotaRetryDelayMs(1) == 15_000
+                && AccountLogic.quotaRetryDelayMs(2) == 30_000
+                && AccountLogic.quotaRetryDelayMs(3) == 300_000);
+        check("due2 first fail 16s", AccountLogic.quotaAutoDue2(
+                true, true, now, now - 16_000, now - 16_000, 1, false));
+        check("due2 first fail 10s no", !AccountLogic.quotaAutoDue2(
+                true, true, now, now - 10_000, now - 10_000, 1, false));
+        check("due2 second fail 31s", AccountLogic.quotaAutoDue2(
+                true, true, now, now - 31_000, now - 31_000, 2, false));
+        check("due2 third fail backoff", !AccountLogic.quotaAutoDue2(
+                true, true, now, now - 120_000, now - 120_000, 3, false));
+        check("due2 force always", AccountLogic.quotaAutoDue2(
+                true, true, now, now - 1_000, now - 1_000, 5, true));
+        check("due2 non-muse no", !AccountLogic.quotaAutoDue2(
+                true, false, now, 0, 0, 0, true));
+        // status label distinguishes fetching / unset / failed
+        Env st = Env.createRandom("状态");
+        st.platformTag = "Muse"; st.quotaUpdatedAt = 0; st.quotaFetchFailedAt = 0;
+        check("status unset", AccountLogic.quotaStatusLabel(st, false, true)
+                .contains("未录入"));
+        check("status fetching", AccountLogic.quotaStatusLabel(st, true, true)
+                .contains("获取中"));
+        st.quotaFetchFailedAt = now;
+        check("status failed", AccountLogic.quotaStatusLabel(st, false, true)
+                .startsWith("额度获取失败 "));
+        // diag sanitizer strips emails and truncates
+        String diag = AccountLogic.sanitizeDiagText(
+                "候选 user.name+tag@example.com 设置", 60);
+        check("diag email scrubbed", !diag.contains("@")
+                && diag.contains("[邮箱]"));
+        check("diag truncated", AccountLogic.sanitizeDiagText(
+                "0123456789".repeat(10), 20).length() <= 21);
+    }
+
+
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 千面 adaptive-icon background: deep violet -> indigo -> blue -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:startColor="#2B1B5E"
+        android:centerColor="#4C37B4"
+        android:endColor="#2554C4"
+        android:type="linear" />
+</shape>

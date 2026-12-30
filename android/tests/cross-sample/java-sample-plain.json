@@ -1,0 +1,63 @@
+{
+  "app": "full",
+  "environments": [{
+    "bookmarks": [],
+    "note": "",
+    "createdAt": 1798631096187,
+    "proxy": {
+      "port": 1080,
+      "pass": "p",
+      "host": "1.2.3.4",
+      "link": "",
+      "type": "socks5",
+      "user": "u"
+    },
+    "seed": -8800734710303457048,
+    "identity": {
+      "screenWidth": 360,
+      "languages": "en-CA,en,fr-CA",
+      "timezone": "America/Toronto",
+      "screenHeight": 780,
+      "dpr": 3,
+      "userAgent": "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.6834.163 Mobile Safari/537.36",
+      "language": "en-CA",
+      "deviceMemory": 8,
+      "webglRenderer": "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+      "maxTouchPoints": 5,
+      "chromeVersion": "132.0.6834.163",
+      "hardwareConcurrency": 8,
+      "androidVersion": "14",
+      "webglVendor": "Google Inc. (Qualcomm)",
+      "model": "SM-S911B",
+      "brand": "samsung"
+    },
+    "name": "跨端样本",
+    "lastUrl": "",
+    "visitedDomains": [],
+    "uuid": "8a8db7e4-bc21-486e-95f5-36fe97c336b0",
+    "account": {
+      "quotaUrl": "https://muse.ai/",
+      "pinned": false,
+      "quotaThreshold": -1,
+      "quotaFetchFailedAt": 0,
+      "quotaNote": "",
+      "approvalPendingAt": 0,
+      "quotaTotal": -1,
+      "quotaRegex": "已使用\\s*(\\d+(?:\\.\\d+)?)\\s*%",
+      "lastActiveAt": 1798631096187,
+      "quotaRemaining": -1,
+      "homeUrl": "https://muse.ai/",
+      "quotaUpdatedAt": 0,
+      "quotaResetAt": 0,
+      "quotaSelector": "",
+      "quotaUsed": -1,
+      "platformTag": "Muse",
+      "quotaApiPath": "",
+      "quotaUnit": "%"
+    },
+    "updatedAt": 1798631096188
+  }],
+  "format": "fbrowser-export",
+  "exportedAt": 1798631096188,
+  "version": 1
+}

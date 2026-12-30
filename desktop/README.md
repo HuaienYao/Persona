@@ -1,0 +1,219 @@
+# 千面 Persona（电脑版 v0.5.0 · Windows / Mac）
+
+千人千面——与安卓版配套的电脑端（v0.5.0 起与安卓版同名「千面 Persona」）：用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
+给每个账号一个相互隔离的浏览器环境，并与手机**共用同一套同步文件格式**。
+
+- **独立数据目录**：每环境独立 `--user-data-dir`，Cookie/缓存/登录态互不干扰
+- **独立代理/节点**：HTTP / HTTPS / SOCKS5（可带认证），以及
+  VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / AnyTLS 节点链接
+  （经 sing-box 核心本地转发，只影响这个浏览器窗口，不接管全机流量）
+- **一致的指纹**：UA、语言、时区、屏幕、CPU、内存、WebGL、Canvas/Audio 噪声种子；
+  从手机同步过来的环境保持**同一指纹种子与设备参数**，手机电脑身份一致
+- **无账号同步**：加密导出/导入文件（AES-256-GCM），安卓/Windows/Mac 三端互通
+- 只依赖 Python 标准库，不用 `pip install` 任何东西（AES-GCM 为内置纯 Python 实现）
+
+> **时区说明（v0.2.1）**：时区设置只改浏览器报告的时区（Intl、Date.toString、getTimezoneOffset 等，自查页有四项实测可核对）。Google 搜 `my time zone` 这类结果是按**出口 IP 的地理位置**在服务端生成的，改时区不会变——想让它显示东京，必须给该环境配日本代理/节点，不能直连。
+
+> **BrowserScan 怎么读（v0.2.1）**：
+> - **IP Time Zone** 是出口 IP 的地理位置时区，**Time Zone** 是浏览器报告的时区，
+>   两项不是一回事；想两项一致就给环境配对应地区代理/节点。
+> - **language** 项读的是 **Accept-Language 请求头**。电脑版启动时带了
+>   `--lang=环境语言`，请求头一般会跟随环境语言；安卓版 WebView 改不了请求头，
+>   那边显示系统语言是已知限制。
+> - **Browser** 版本：新建/换指纹时会自动检测本机 Chrome/Edge 真实版本并对齐
+>   （Sec-CH-UA 请求头带的是真机版本、改不了，模板版本差太远会被标红）。
+>   已有环境在「自定义环境信息」里有一键对齐按钮，
+>   命令行可用 `python app.py custom 环境名 --align-chrome`。
+
+## 安装与运行
+
+### Windows
+
+1. 装 [Python 3.10+](https://www.python.org/downloads/)，安装时勾选
+   *Add python.exe to PATH*，tcl/tk 保持默认勾选；装好 Chrome 或 Edge。
+2. 解压本包，双击 `启动.bat`。
+3. 浏览器路径一般自动识别；找不到就在界面顶部手动填
+   `C:\Program Files\Google\Chrome\Application\chrome.exe`。
+
+### macOS（Intel 与 Apple Silicon 都支持）
+
+1. 装 Python 3.10+（python.org 官方包，自带 Tkinter）和 Chrome 或 Edge。
+   系统自带 `python3` 若提示缺 Tkinter，请装官方包。
+2. 解压后双击 `start.command`。若提示「无法打开，因为来自身份不明的开发者」
+   （Gatekeeper）：右键点 `start.command` →「打开」→ 再点「打开」；
+   或在终端执行 `chmod +x start.command && ./start.command`。
+3. Apple Silicon / Intel 会自动识别，下载 sing-box 核心时自动选对架构包。
+
+### Linux
+
+`./start.sh`（需 python3-tk 与 Chrome/Chromium）。
+
+## 使用
+
+1. 填环境名称，选**地区**（必须和代理 IP 所在地一致），填代理或节点链接，
+   点「新建环境」。
+2. 选中环境点「启动环境」。先点「打开 IP 检测」确认 IP/时区/语言对得上，
+   再注册/登录账号。
+3. 一个账号固定一个环境、一个 IP；环境建好别乱改地区/指纹。
+
+### 自定义环境信息（v0.2.0 新增）
+
+选中环境后点「自定义环境信息」：
+
+- **地区预设**一键套用（美国东部/中部/西部、日本、新加坡、中国香港/台湾/大陆、
+  英国、德国、澳大利亚、加拿大、韩国），时区+语言+languages 成套对齐；
+  主界面改地区也只套用预设，不再整套重随机指纹；
+- **时区**可从常用列表选或手动输入 IANA 时区名（如 `Asia/Tokyo`，保存时校验）；
+  **语言**可选手输（如 `ja-JP`），languages 自动生成；
+- **机型模板**（与安卓端同一批 12 款 Pixel/三星/小米/一加等）一键套用，
+  屏幕/DPR/CPU/内存/WebGL/UA 成套跟随，套用后环境变为安卓身份，
+  与手机同步后身份一致；
+- **高级项**可手动改品牌/机型/安卓版本/Chrome 版本/UA/屏幕/DPR/CPU/内存/
+  WebGL/指纹种子（可重新随机）；
+- 语言与时区地区不一致时有提醒（不强制阻止）。
+
+命令行同样可改，例如：
+
+```bash
+python app.py custom 环境名 --region jp --device "Pixel 8" --screen 400x900
+python app.py custom 环境名 --timezone Asia/Tokyo --language ja-JP --seed 12345
+```
+
+### 叠号式账号 / 额度 / 群组（v0.3.0 新增）
+
+每个环境就是一个账号，带平台标签、主页、置顶与额度信息，与安卓端共用
+同一套同步格式（旧文件无这些字段时自动用默认值，平台标签留空不强改）：
+
+- **平台预设**：Muse（https://muse.ai/）、Gemini
+  （https://gemini.google.com/）、ChatGPT（https://chatgpt.com/）+ 可手输
+  自定义平台。新建默认 Muse；选预设自动填主页，你手改过的主页不会被覆盖。
+  账号列表可按平台筛选（全部 / Muse / Gemini / ChatGPT / 其他），
+  置顶账号排在前面，列表直接显示平台标签与额度摘要，额度将耗尽的标红 ⚠。
+- **额度看板**：点「额度看板」汇总账号总数、将耗尽数，逐账号看
+  剩余 / 已用 / 总额 / 单位（% 或 tokens 等）/ 重置时间 / 备注，
+  选中即可编辑保存。剩余留空但总额与已用都填了，会自动推导剩余。
+  将耗尽判定：剩余 ≤ 你设的阈值，或剩余占比 < 10%。
+- **额度录入边界**：电脑版是**手动录入 + 提取规则配置**（额度页 URL /
+  CSS 选择器 / 正则随同步文件走，由安卓端执行抓取）。额度数字不预填，
+  未录入显示「未录入」。**三平台都没有可预置的公开额度抓取页**：
+  Muse 用量在 muse.ai 登录后设置「通用」→「使用情况」页内面板
+  （`/subscriptions` 跳转帮助中心、无数字）；电脑版不能从当前页抓取，
+  请在安卓端打开使用情况面板点「从当前页面抓取」，或在此手动录入。
+  Gemini 用量在账号/订阅设置、ChatGPT 用量/限额在设置里看，同样
+  手动录入。看板里有正则模板示例（未在真实平台验证），规则需你登录后
+  在能看到数字的页面核对再填，填错只会抓不到，不会乱填数字。
+- **群组**：点「群组」建群（成员可跨平台混选）、看本地消息历史、
+  发本地消息、导出历史为文本文件。**广播填充请在安卓端操作**——电脑版
+  浏览器窗口内填充不可靠，所以电脑端只管理群组与历史；消息随同步文件
+  在三端按 id 去重合并。
+- **待审批提醒**：账号若有待处理的审批（如 Muse 对话审批卡），安卓端
+  检测到后会在同步数据里标记，电脑版账号列表与额度看板显示「⏳待审批」
+  徽标提醒。**审批只能你手动点**：本应用只检测提醒，**不自动点击 /
+  模拟点击 / 绕过任何审批**。
+
+> **Gemini / ChatGPT 登录风控提醒**：这两家登录风控严，请坚持
+> **一号一环境一 IP**，环境建好后不要频繁切换出口 IP / 地区，
+> 语言时区与 IP 所在地保持一致；新环境先打开 IP 检测确认再登录。
+
+命令行同样可管额度与群组：
+
+```bash
+python app.py quota                       # 汇总全部账号额度
+python app.py quota 账号1 --used 95 --total 100 --note 周额度 --reset-at "2027-01-01 09:00"
+python app.py custom 账号1 --platform Gemini --pinned
+python app.py groups                      # 列出群组
+python app.py groups --history 群名        # 看本地消息历史
+```
+
+代理/节点填法（代理输入框都支持）：
+
+```
+http://user:pass@1.2.3.4:8080
+https://user:pass@proxy.example.com:8443
+socks5://user:pass@1.2.3.4:1080
+vless://…  vmess://…  trojan://…  ss://…  hysteria2://…  tuic://…  anytls://…
+1.2.3.4:8080            （host:port，按 HTTP 代理）
+1.2.3.4:8080:user:pass
+```
+
+也可以直接粘贴 sing-box outbound JSON（高级模式）。
+
+**节点需要 sing-box 核心**：点界面「下载 sing-box 核心」，会从 SagerNet 官方
+GitHub Releases 下载适合本机系统/架构的版本（约 30 MB）、校验 SHA-256 后
+放到程序目录 `sing-box/`。不会静默下载；已装 sing-box 并在 PATH 里也可直接用。
+核心只在启动节点环境时运行，浏览器窗口关闭后自动停止；本地只开
+127.0.0.1 SOCKS 入站，不用 TUN、不改系统代理。核心启动失败时不会退回直连。
+
+## 手机 ⇄ 电脑同步（无账号，导出/导入）
+
+v0.1 只做加密文件同步，不连任何服务器：
+
+1. 一端点「导出同步」，设密码，保存 `.fbrowser` 文件
+   （默认 AES-256-GCM 加密；明文导出会警告）。
+2. 用微信/Telegram/网盘/U 盘把文件传到另一端。
+3. 另一端点「导入同步」，选文件，输密码，看预览（新增/冲突数量），
+   选冲突策略：覆盖或保留本机（命令行还支持另存副本）。
+4. 导入的环境指纹种子、设备参数、代理/节点、书签与手机上一致。
+
+同步内容：环境 UUID、名称/备注、指纹种子与设备参数、代理与节点配置、
+书签、最后 URL、访问过的域名、可收集的 Cookie，以及 v0.3.0 的账号信息
+（平台标签/主页/置顶/额度与提取规则/待审批标记）和群组（含本地消息历史，
+合并时消息按 id 去重）。同步格式仍为 v1 向后兼容扩展：旧版应用会忽略
+这些新字段，旧文件导入新版自动补默认值。
+电脑端导入的 Cookie 会在该环境下次启动时由扩展写入浏览器。
+
+**登录态的现实**：安卓端只能按访问过的域名收集 Cookie，
+LocalStorage/IndexedDB 无法导出；电脑端导出暂不收集 Cookie
+（Chrome Cookie 库加密存储）。所以同步保证的是环境身份 + 代理完整，
+个别站点可能仍需重新登录，不要指望 100% 迁移登录态。
+
+同步格式 v1（`.fbrowser`，JSON 带 format/version/UUID/updatedAt）三端一致。
+**账号同步为后续计划**：设想 Cloudflare 自建（Worker + D1，同步 ID + 密码、
+端到端加密、服务器只存密文），格式已预留兼容，v0.1 不实现。
+
+## 命令行（可选）
+
+```bash
+python app.py list
+python app.py create 账号1 --region jp --os windows \
+    --proxy "vless://…" --url https://example.com/register
+python app.py launch 账号1 --check ippure
+python app.py download-core
+python app.py export --out sync.fbrowser --password 你的密码
+python app.py import sync.fbrowser --password 你的密码 --policy overwrite
+python app.py delete 账号1
+```
+
+`--policy`：`keep` 保留本机 / `overwrite` 覆盖 / `copy` 另存副本。
+
+## 数据在哪
+
+程序旁边的 `data/`：`profiles.json` 环境配置（**代理/节点凭据明文**，
+只放自己电脑，别外传），`groups.json` 群组与本地消息历史，
+`profiles/<id>/` 每环境浏览器数据，
+`extensions/<id>/` 自动生成的指纹扩展，`sing-box/` 下载的核心（如有）。
+
+## 局限（先说清楚）
+
+扩展注入 + 启动参数方案，不是改浏览器内核：字体列表、TLS 指纹（JA3）、
+真实 GPU 深层参数改不了，注入脚本有被深检测识破的可能。
+从手机同步的安卓身份在电脑 Chrome 上会呈现手机 UA/屏幕参数，
+这是「同一环境身份一致」的取舍；想要桌面身份请在电脑端新建环境再同步回手机。
+
+指纹只是隔离的一层：注册仍需每环境独立干净的代理 IP，语言/时区与 IP 一致。
+不做验证码/手机验证绕过，不做批量注册自动化，注册请手动完成。
+
+## 常见问题
+
+**启动没反应/找不到浏览器**：界面顶部手动填 Chrome 可执行文件路径
+（Win: `chrome.exe`；Mac: `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`）。
+
+**节点环境启动失败**：先点「下载 sing-box 核心」；再检查链接是否完整、
+节点是否可用。报错会显示 sing-box 的配置校验信息。
+
+**Mac 双击没反应**：见上面 Gatekeeper 说明；或终端 `python3 app.py` 看报错。
+
+**两个环境打开成同一窗口**：浏览器路径别填快捷方式，填 exe/本体路径。
+
+
+> v0.5.0：品牌「千面 Persona」；额度摘要带文本进度条（████░░░░ 80%）。Muse 额度自动获取在安卓端执行，同步过来后电脑版看板直接显示，电脑版可手动校准。
