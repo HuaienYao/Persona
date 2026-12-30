@@ -1,11 +1,11 @@
 package com.hirosi.fpbrowser;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -62,7 +62,17 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URL;
+import java.security.KeyStore;
+import java.util.Base64;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -113,6 +123,7 @@ public class MainActivity extends Activity {
                 probeForegroundUsage(current, webView);
             }
             processQuotaQueue();
+            checkSyncDirtiness();
             if (current != null && !homeVisible
                     && AccountLogic.isMuseAccount(current)) {
                 maybeAutoQuota(current, false, "定时检查");
@@ -151,6 +162,16 @@ public class MainActivity extends Activity {
 
     private String cachedRealChromeVersion;
 
+    // v0.5.1 appearance: dark-mode pref + theme + UI language (persisted).
+    private String uiMode = Appearance.MODE_SYSTEM;
+    private String uiThemeId = Appearance.DEFAULT_THEME;
+    private String uiLang = Appearance.LANG_ZH;
+    private String t(String key) { return Strings.t(uiLang, key); }
+    private String tf(String key, Object... args) {
+        return Strings.tf(uiLang, key, args);
+    }
+    private boolean en() { return Appearance.LANG_EN.equals(uiLang); }
+
     /**
      * Real system WebView Chrome version (e.g. "143.0.7499.34"), or null.
      * New/regenerated envs align their template chromeVersion to this:
@@ -188,6 +209,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        loadAppearance();
         store = new EnvStore(this);
         if (store.envs.isEmpty()) {
             Env e = Env.createRandom("环境 1");
@@ -206,10 +228,12 @@ public class MainActivity extends Activity {
         if (start.isEmpty()) start = SelfCheck.URL;
         switchToEnv(current, start);
         if (!multiProfile) {
-            toast("警告：本机 WebView 不支持多 Profile，环境间登录态可能互通，请升级系统 WebView");
+            toast(en() ? "Warning: this WebView lacks multi-profile; login state may leak between environments — upgrade the system WebView" : "警告：本机 WebView 不支持多 Profile，环境间登录态可能互通，请升级系统 WebView");
         }
         approvalHandler.postDelayed(approvalPoll, 3000);
         refreshApprovalBanner();
+        // Cloud auto-sync: pull-merge shortly after launch (cloud newer only).
+        approvalHandler.postDelayed(() -> maybeAutoSyncPull("启动"), 1500);
     }
 
     @Override protected void onPause() {
@@ -217,6 +241,8 @@ public class MainActivity extends Activity {
         for (WebView wv : poolViews.values()) wv.onPause();
         persistCurrentUrl();
         store.save();
+        // Going to background: push pending changes (throttled inside).
+        maybeAutoSyncPushOnPause();
     }
 
     @Override protected void onResume() {
@@ -267,17 +293,104 @@ public class MainActivity extends Activity {
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
 
     // ------------------------------------------------------------ v0.4.0 visual system
-    private boolean night() {
+    private boolean systemNight() {
         return (getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
     }
-    private int cBg() { return night() ? 0xFF0E0F1A : 0xFFF4F4FA; }
-    private int cCard() { return night() ? 0xFF1A1C2B : 0xFFFFFFFF; }
-    private int cText() { return night() ? 0xFFF2F3F5 : 0xFF17191C; }
-    private int cMuted() { return night() ? 0xFF9AA3AF : 0xFF6B7280; }
-    private int cBorder() { return night() ? 0xFF2C2F45 : 0xFFE4E4F0; }
-    private int cAccent() { return 0xFF6C5CE7; }
+    private boolean night() {
+        return Appearance.resolveNight(uiMode, systemNight());
+    }
+    private Appearance.Palette palette() { return Appearance.theme(uiThemeId); }
+    private int cBg() { return palette().bg(night()); }
+    private int cCard() { return palette().card(night()); }
+    private int cText() { return palette().text(night()); }
+    private int cMuted() { return palette().muted(night()); }
+    private int cBorder() { return palette().border(night()); }
+    private int cAccent() { return palette().accent(night()); }
+    private int cTile() { return palette().tile(night()); }
+
+    // ------------------------------------------------ appearance (v0.5.1)
+    private void loadAppearance() {
+        try {
+            SharedPreferences sp = getSharedPreferences("appearance", MODE_PRIVATE);
+            uiMode = Appearance.normalizeMode(sp.getString("mode", Appearance.MODE_SYSTEM));
+            uiThemeId = Appearance.normalizeThemeId(sp.getString("theme", Appearance.DEFAULT_THEME));
+            uiLang = Appearance.normalizeLang(sp.getString("lang", Appearance.LANG_ZH));
+        } catch (Exception ignored) {}
+    }
+
+    private void saveAppearance() {
+        try {
+            getSharedPreferences("appearance", MODE_PRIVATE).edit()
+                    .putString("mode", uiMode)
+                    .putString("theme", uiThemeId)
+                    .putString("lang", uiLang)
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
+    /** Status/nav bar follow theme + effective night; called on rebuild. */
+    private void applyWindowColors() {
+        try {
+            android.view.Window win = getWindow();
+            win.setStatusBarColor(cBg());
+            win.setNavigationBarColor(cBg());
+            int flags = win.getDecorView().getSystemUiVisibility();
+            if (night()) {
+                flags &= ~android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                flags &= ~android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            } else {
+                flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            win.getDecorView().setSystemUiVisibility(flags);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Rebuild the programmatic UI in place (theme/mode/language switch):
+     * pooled WebViews are detached and re-attached, so pages, logins,
+     * current account and home/browser state all survive — no restart.
+     */
+    private void rebuildUi() {
+        boolean wasHome = homeVisible;
+        String search = homeSearch == null ? "" : homeSearch.getText().toString();
+        for (WebView wv : poolViews.values()) {
+            if (wv.getParent() instanceof ViewGroup) {
+                ((ViewGroup) wv.getParent()).removeView(wv);
+            }
+        }
+        buildUi();
+        for (Map.Entry<String, WebView> en : poolViews.entrySet()) {
+            WebView wv = en.getValue();
+            container.addView(wv, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            wv.setVisibility(current != null
+                    && en.getKey().equals(current.uuid)
+                    ? View.VISIBLE : View.GONE);
+        }
+        if (homeSearch != null && !search.isEmpty()) {
+            homeSearch.setText(search);
+            homeSearch.setSelection(search.length());
+        }
+        if (addressBar != null && webView != null && webView.getUrl() != null) {
+            addressBar.setText(webView.getUrl());
+        }
+        showHome(wasHome);
+        updateChrome();
+        applyWindowColors();
+    }
+
+    private void setAppearance(String mode, String themeId, String lang) {
+        if (mode != null) uiMode = Appearance.normalizeMode(mode);
+        if (themeId != null) uiThemeId = Appearance.normalizeThemeId(themeId);
+        if (lang != null) uiLang = Appearance.normalizeLang(lang);
+        saveAppearance();
+        rebuildUi();
+        toast(t("appearance_applied"));
+    }
     private int platformColor(String tag) {
         if (tag == null) return cAccent();
         if (tag.equalsIgnoreCase("Muse")) return 0xFFD97757;
@@ -330,7 +443,7 @@ public class MainActivity extends Activity {
     private TextView chip(String t, int color, boolean filled) {
         TextView v = text(t, 11, filled ? Color.WHITE : color, true);
         v.setPadding(dp(8), dp(3), dp(8), dp(3));
-        v.setBackground(rounded(filled ? color : (night() ? 0xFF262A31 : 0xFFF1F2F4),
+        v.setBackground(rounded(filled ? color : cTile(),
                 filled ? 0 : cBorder(), 999));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -396,9 +509,9 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ v0.5.0 visual system
     // Deep-space purple brand. Persona = 千面英文名.
-    private int cBrand1() { return 0xFF2B1055; }
-    private int cBrand2() { return 0xFF6C5CE7; }
-    private int cBrand3() { return 0xFF00C2FF; }
+    private int cBrand1() { return palette().brand1; }
+    private int cBrand2() { return palette().brand2; }
+    private int cBrand3() { return palette().brand3; }
     private GradientDrawable gradient(int[] colors, float radiusDp) {
         GradientDrawable g = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR, colors);
@@ -406,12 +519,11 @@ public class MainActivity extends Activity {
         return g;
     }
     private GradientDrawable brandGradient(float radiusDp) {
-        return gradient(new int[]{cBrand1(), cBrand2(), 0xFF3D5AFE}, radiusDp);
+        return gradient(new int[]{cBrand1(), cBrand2(), cBrand3()}, radiusDp);
     }
     private GradientDrawable softGradient(float radiusDp) {
-        return night()
-                ? gradient(new int[]{0xFF241B4D, 0xFF171A2E}, radiusDp)
-                : gradient(new int[]{0xFFEFEBFF, 0xFFE3F2FF}, radiusDp);
+        return gradient(new int[]{palette().soft1(night()),
+                palette().soft2(night())}, radiusDp);
     }
     private int quotaBarColor(Env e) {
         switch (AccountLogic.quotaBarLevel(e)) {
@@ -433,12 +545,21 @@ public class MainActivity extends Activity {
         String unit = e.quotaUnit == null || e.quotaUnit.isEmpty() ? "" : e.quotaUnit;
         String left;
         if (frac >= 0) {
-            left = "额度剩余 " + trimNum(rem) + unit
-                    + (e.quotaUsed >= 0 ? " · 已用 " + trimNum(e.quotaUsed) + unit : "");
+            left = tf("quota_remaining", trimNum(rem), unit)
+                    + (e.quotaUsed >= 0
+                            ? tf("quota_used_suffix", trimNum(e.quotaUsed), unit) : "");
+        } else if (quotaFetching.contains(e.uuid)) {
+            left = t("quota_fetching");
+        } else if (e.quotaFetchFailedAt > e.quotaUpdatedAt
+                && e.quotaFetchFailedAt > 0) {
+            left = tf("quota_failed_at", new java.text.SimpleDateFormat(
+                    "HH:mm", java.util.Locale.ROOT)
+                    .format(new java.util.Date(e.quotaFetchFailedAt)));
+        } else if (AccountLogic.isMuseAccount(e)
+                && store != null && store.autoQuotaEnabled) {
+            left = t("quota_unset_auto");
         } else {
-            left = AccountLogic.quotaStatusLabel(e,
-                    quotaFetching.contains(e.uuid),
-                    store != null && store.autoQuotaEnabled);
+            left = t("quota_unset");
         }
         TextView lt = text(left, 12, frac >= 0 ? cText() : cMuted(), frac >= 0);
         head.addView(lt, new LinearLayout.LayoutParams(
@@ -449,7 +570,7 @@ public class MainActivity extends Activity {
         }
         box.addView(head);
         FrameLayout track = new FrameLayout(this);
-        track.setBackground(rounded(night() ? 0xFF2A2E3A : 0xFFE9EAF2, 0, 999));
+        track.setBackground(rounded(cTile(), 0, 999));
         LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
         trackLp.setMargins(0, dp(6), 0, 0);
@@ -473,7 +594,7 @@ public class MainActivity extends Activity {
         if (detailed) {
             StringBuilder meta = new StringBuilder();
             if (e.quotaResetAt > 0) {
-                meta.append("重置 ").append(new java.text.SimpleDateFormat(
+                meta.append(en() ? "Resets " : "重置 ").append(new java.text.SimpleDateFormat(
                         "MM-dd", java.util.Locale.ROOT)
                         .format(new java.util.Date(e.quotaResetAt)));
             }
@@ -481,7 +602,17 @@ public class MainActivity extends Activity {
                 if (meta.length() > 0) meta.append(" · ");
                 meta.append(e.quotaNote);
             }
-            String upd = AccountLogic.quotaUpdatedLabel(e);
+            String upd;
+            if (e.quotaFetchFailedAt > e.quotaUpdatedAt
+                    && e.quotaFetchFailedAt > 0) {
+                upd = tf("quota_failed_at", new java.text.SimpleDateFormat(
+                        "HH:mm", java.util.Locale.ROOT)
+                        .format(new java.util.Date(e.quotaFetchFailedAt)));
+            } else if (e.quotaUpdatedAt > 0) {
+                upd = tf("quota_updated_at", new java.text.SimpleDateFormat(
+                        "HH:mm", java.util.Locale.ROOT)
+                        .format(new java.util.Date(e.quotaUpdatedAt)));
+            } else upd = "";
             if (!upd.isEmpty()) {
                 if (meta.length() > 0) meta.append(" · ");
                 meta.append(upd);
@@ -681,6 +812,19 @@ public class MainActivity extends Activity {
                     path.quadTo(10.5f*u,13.5f*u,4*u,12*u);
                     path.quadTo(10.5f*u,10.5f*u,12*u,4*u);
                     break;
+                case "cloud":
+                    path.addArc(new android.graphics.RectF(3.5f*u,9*u,13*u,18.5f*u),90,180);
+                    path.addArc(new android.graphics.RectF(8*u,5.5f*u,17.5f*u,15*u),180,160);
+                    path.addArc(new android.graphics.RectF(13*u,10*u,20.5f*u,18.5f*u),270,180);
+                    path.moveTo(8.2f*u,18.5f*u); path.lineTo(16.8f*u,18.5f*u);
+                    break;
+                case "palette":
+                    c.drawCircle(12*u,12*u,8.5f*u,p);
+                    p.setStyle(android.graphics.Paint.Style.FILL);
+                    c.drawCircle(8.5f*u,9.5f*u,1.4f*u,p);
+                    c.drawCircle(14.5f*u,8*u,1.4f*u,p);
+                    c.drawCircle(16.5f*u,13*u,1.4f*u,p);
+                    return;
                 case "dots":
                     p.setStyle(android.graphics.Paint.Style.FILL);
                     c.drawCircle(5.5f*u,12*u,1.7f*u,p);
@@ -752,6 +896,8 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             win.setGravity(Gravity.BOTTOM);
             win.setDimAmount(0.45f);
+            win.setSoftInputMode(android.view.WindowManager.LayoutParams
+                    .SOFT_INPUT_ADJUST_RESIZE);
         }
         return d;
     }
@@ -766,7 +912,7 @@ public class MainActivity extends Activity {
         layout.setBackground(bg);
         layout.setPadding(dp(18), dp(10), dp(18), dp(22));
         View handle = new View(this);
-        handle.setBackground(rounded(night() ? 0xFF3A3F4D : 0xFFD8DAE3, 0, 999));
+        handle.setBackground(rounded(cBorder(), 0, 999));
         LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(42), dp(5));
         hLp.gravity = Gravity.CENTER_HORIZONTAL;
         hLp.setMargins(0, dp(2), 0, dp(14));
@@ -804,8 +950,7 @@ public class MainActivity extends Activity {
             body.addView(gl);
             LinearLayout groupCard = new LinearLayout(this);
             groupCard.setOrientation(LinearLayout.VERTICAL);
-            groupCard.setBackground(rounded(
-                    night() ? 0xFF1B1E2A : 0xFFF7F7FB, cBorder(), 18));
+            groupCard.setBackground(rounded(cTile(), cBorder(), 18));
             groupCard.setPadding(dp(6), dp(4), dp(6), dp(4));
             for (int i = 0; i < g.items.size(); i++) {
                 final MenuItem item = g.items.get(i);
@@ -856,6 +1001,360 @@ public class MainActivity extends Activity {
         dlg[0].show();
     }
 
+    // ------------------------------------------------ bottom-sheet forms
+    // One form style for every dialog (v0.5.1): brand gradient header,
+    // rounded fields, pill buttons — same language as the menu sheet.
+    // System AlertDialog is no longer used anywhere.
+    private interface SheetAction { boolean run(); } // true = dismiss
+
+    private static class SheetForm {
+        android.app.Dialog dialog;
+        Button primaryBtn;
+        Button secondaryBtn;
+        Button cancelBtn;
+    }
+
+    private LinearLayout brandHeader(String title, String subtitle) {
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setBackground(brandGradient(20));
+        head.setPadding(dp(18), dp(16), dp(18), dp(16));
+        head.setElevation(dp(3));
+        head.addView(text(title, 19, Color.WHITE, true));
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView st = text(subtitle, 12, 0xE6FFFFFF, false);
+            st.setPadding(0, dp(4), 0, 0);
+            st.setLineSpacing(0, 1.15f);
+            head.addView(st);
+        }
+        return head;
+    }
+
+    private Button primaryBtn(String label, int color,
+                              View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(rippleBg(color, 0, 999));
+        b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setPadding(dp(18), dp(13), dp(18), dp(13));
+        b.setElevation(dp(3));
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private Button ghostBtn(String label, View.OnClickListener l) {
+        Button b = btn(label, l);
+        b.setTextSize(14);
+        b.setPadding(dp(18), dp(12), dp(18), dp(12));
+        b.setBackground(rippleBg(cTile(), cBorder(), 999));
+        return b;
+    }
+
+    /**
+     * Bottom-sheet form: brand header + scrollable body + fixed button row.
+     * primary/secondary actions return false to keep the sheet open
+     * (validation errors). cancelText may be null (info sheets).
+     */
+    private SheetForm showFormSheet(String title, String subtitle,
+                                    View bodyContent, boolean tall,
+                                    String primaryText, int primaryColor,
+                                    SheetAction primary,
+                                    String secondaryText,
+                                    SheetAction secondary,
+                                    String cancelText) {
+        LinearLayout layout = sheetContainer();
+        layout.addView(brandHeader(title, subtitle));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        if (bodyContent.getParent() instanceof ViewGroup) {
+            ((ViewGroup) bodyContent.getParent()).removeView(bodyContent);
+        }
+        scroll.addView(bodyContent);
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                tall ? (int) (screenH * 0.58f)
+                        : ViewGroup.LayoutParams.WRAP_CONTENT);
+        scrollLp.setMargins(0, dp(6), 0, 0);
+        layout.addView(scroll, scrollLp);
+        if (!tall) {
+            // Cap short forms so buttons never get pushed off-screen.
+            scroll.post(() -> {
+                int max = (int) (screenH * 0.62f);
+                if (scroll.getHeight() > max) {
+                    scrollLp.height = max;
+                    scroll.setLayoutParams(scrollLp);
+                }
+            });
+        }
+
+        SheetForm form = new SheetForm();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(0, dp(14), 0, 0);
+        row.setLayoutParams(rowLp);
+        if (cancelText != null) {
+            form.cancelBtn = ghostBtn(cancelText,
+                    v -> form.dialog.dismiss());
+            row.addView(form.cancelBtn);
+        }
+        if (secondaryText != null) {
+            form.secondaryBtn = ghostBtn(secondaryText, v -> {
+                if (secondary == null || secondary.run()) form.dialog.dismiss();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(dp(8), 0, 0, 0);
+            form.secondaryBtn.setLayoutParams(lp);
+            row.addView(form.secondaryBtn);
+        }
+        if (primaryText != null) {
+            form.primaryBtn = primaryBtn(primaryText, primaryColor, v -> {
+                if (primary == null || primary.run()) form.dialog.dismiss();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            lp.setMargins(dp(8), 0, 0, 0);
+            form.primaryBtn.setLayoutParams(lp);
+            row.addView(form.primaryBtn);
+        }
+        layout.addView(row);
+        form.dialog = sheetDialog(layout);
+        form.dialog.show();
+        return form;
+    }
+
+    private SheetForm showFormSheet(String title, String subtitle,
+                                    View bodyContent, boolean tall,
+                                    String primaryText, SheetAction primary) {
+        return showFormSheet(title, subtitle, bodyContent, tall,
+                primaryText, cAccent(), primary, null, null, t("cancel"));
+    }
+
+    /** Confirmation sheet (danger = red primary). */
+    private void confirmSheet(String title, String message,
+                              String positiveText, boolean danger,
+                              Runnable action) {
+        TextView msg = text(message, 14, cText(), false);
+        msg.setLineSpacing(0, 1.25f);
+        msg.setPadding(dp(4), dp(12), dp(4), dp(4));
+        showFormSheet(title, null, msg, false, positiveText,
+                danger ? 0xFFE5484D : cAccent(),
+                () -> { if (action != null) action.run(); return true; },
+                null, null, t("cancel"));
+    }
+
+    /** Info sheet with a single OK-style button. */
+    private void infoSheet(String title, String message) {
+        TextView msg = text(message, 14, cText(), false);
+        msg.setLineSpacing(0, 1.25f);
+        msg.setPadding(dp(4), dp(12), dp(4), dp(4));
+        msg.setTextIsSelectable(true);
+        showFormSheet(title, null, msg, false, t("ok"), cAccent(),
+                () -> true, null, null, null);
+    }
+
+    private TextView tipText(String s) {
+        TextView v = text(s, 12, cMuted(), false);
+        v.setLineSpacing(0, 1.2f);
+        v.setPadding(dp(2), dp(8), dp(2), dp(2));
+        return v;
+    }
+
+    private EditText multiField(String hint, String value, int min, int max) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setText(value == null ? "" : value);
+        e.setTextSize(14);
+        e.setTextColor(cText());
+        e.setHintTextColor(cMuted());
+        e.setBackground(rounded(cCard(), cBorder(), 14));
+        e.setPadding(dp(14), dp(11), dp(14), dp(11));
+        e.setMinLines(min);
+        e.setMaxLines(max);
+        e.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(2));
+        e.setLayoutParams(lp);
+        return e;
+    }
+
+    /** Spinner adapter whose rows follow the app theme (not the system one). */
+    private ArrayAdapter<String> themedAdapter(String[] items) {
+        return new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_item, items) {
+            @Override public View getView(int pos, View convert, ViewGroup parent) {
+                TextView v = (TextView) super.getView(pos, convert, parent);
+                v.setTextColor(cText());
+                v.setTextSize(14);
+                v.setPadding(dp(14), dp(11), dp(14), dp(11));
+                return v;
+            }
+            @Override public View getDropDownView(int pos, View convert,
+                                                  ViewGroup parent) {
+                TextView v = (TextView) super.getDropDownView(pos, convert, parent);
+                v.setTextColor(cText());
+                v.setBackgroundColor(cCard());
+                v.setTextSize(14);
+                v.setPadding(dp(16), dp(13), dp(16), dp(13));
+                return v;
+            }
+        };
+    }
+
+    private Spinner styledSpinner(Spinner sp) {
+        sp.setBackground(rounded(cTile(), cBorder(), 14));
+        sp.setPadding(dp(4), dp(2), dp(4), dp(2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(2), 0, dp(2));
+        sp.setLayoutParams(lp);
+        return sp;
+    }
+
+    private CheckBox styledCheck(CheckBox cb) {
+        cb.setTextColor(cText());
+        cb.setTextSize(14);
+        cb.setButtonTintList(ColorStateList.valueOf(cAccent()));
+        cb.setPadding(dp(2), dp(7), dp(2), dp(7));
+        return cb;
+    }
+
+    private RadioButton styledRadio(RadioButton rb) {
+        rb.setTextColor(cText());
+        rb.setTextSize(14);
+        rb.setButtonTintList(ColorStateList.valueOf(cAccent()));
+        rb.setPadding(dp(2), dp(7), dp(2), dp(7));
+        return rb;
+    }
+
+    /** Platform selector chips: Muse 陶土橙 / Gemini 蓝 / ChatGPT 绿 / 自定义. */
+    private class PlatformPicker {
+        final LinearLayout view = new LinearLayout(MainActivity.this);
+        int selected;
+        private final List<LinearLayout> chips = new ArrayList<>();
+        private final String[] names = {"Muse", "Gemini", "ChatGPT", null};
+
+        PlatformPicker(int initial, java.util.function.IntConsumer onPick) {
+            selected = Math.max(0, Math.min(3, initial));
+            view.setOrientation(LinearLayout.HORIZONTAL);
+            for (int i = 0; i < 4; i++) {
+                final int idx = i;
+                LinearLayout chipBox = new LinearLayout(MainActivity.this);
+                chipBox.setOrientation(LinearLayout.HORIZONTAL);
+                chipBox.setGravity(Gravity.CENTER);
+                chipBox.setPadding(dp(6), dp(11), dp(6), dp(11));
+                View dot = new View(MainActivity.this);
+                GradientDrawable dg = new GradientDrawable();
+                dg.setShape(GradientDrawable.OVAL);
+                dg.setColor(names[i] == null ? cMuted()
+                        : platformColor(names[i]));
+                dot.setBackground(dg);
+                dot.setLayoutParams(new LinearLayout.LayoutParams(dp(9), dp(9)));
+                chipBox.addView(dot);
+                TextView label = text(names[i] == null ? t("custom") : names[i],
+                        13, cText(), true);
+                label.setPadding(dp(6), 0, 0, 0);
+                label.setSingleLine(true);
+                chipBox.addView(label);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+                lp.setMargins(i == 0 ? 0 : dp(6), dp(2), 0, dp(2));
+                chipBox.setLayoutParams(lp);
+                chipBox.setOnClickListener(v -> {
+                    selected = idx;
+                    refresh();
+                    if (onPick != null) onPick.accept(idx);
+                });
+                chips.add(chipBox);
+                view.addView(chipBox);
+            }
+            refresh();
+        }
+
+        private void refresh() {
+            for (int i = 0; i < chips.size(); i++) {
+                boolean sel = i == selected;
+                int col = names[i] == null ? cAccent()
+                        : platformColor(names[i]);
+                chips.get(i).setBackground(rippleBg(
+                        sel ? col : cTile(), sel ? 0 : cBorder(), 999));
+                chips.get(i).setElevation(sel ? dp(3) : 0);
+                for (int j = 0; j < chips.get(i).getChildCount(); j++) {
+                    View child = chips.get(i).getChildAt(j);
+                    if (child instanceof TextView) {
+                        ((TextView) child).setTextColor(
+                                sel ? Color.WHITE : cText());
+                    } else if (sel) {
+                        GradientDrawable dg = new GradientDrawable();
+                        dg.setShape(GradientDrawable.OVAL);
+                        dg.setColor(Color.WHITE);
+                        child.setBackground(dg);
+                    } else {
+                        GradientDrawable dg = new GradientDrawable();
+                        dg.setShape(GradientDrawable.OVAL);
+                        dg.setColor(names[i] == null ? cMuted()
+                                : platformColor(names[i]));
+                        child.setBackground(dg);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Selectable option row (appearance / language pickers). */
+    private LinearLayout optionRow(String title, String subtitle,
+                                   int swatch1, int swatch2,
+                                   boolean selected, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        row.setBackground(rippleBg(selected ? cTile() : cCard(),
+                selected ? cAccent() : cBorder(), 16));
+        if (swatch1 != 0) {
+            View sw = new View(this);
+            sw.setBackground(gradient(new int[]{swatch1, swatch2}, 999));
+            LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
+                    dp(34), dp(34));
+            swLp.setMargins(0, 0, dp(12), 0);
+            sw.setLayoutParams(swLp);
+            row.addView(sw);
+        }
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(title, 15, cText(), selected));
+        if (subtitle != null && !subtitle.isEmpty()) {
+            col.addView(text(subtitle, 11, cMuted(), false));
+        }
+        row.addView(col, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (selected) {
+            row.addView(new IconView("check", cAccent(), 20));
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(4), 0, dp(4));
+        row.setLayoutParams(lp);
+        row.setOnClickListener(v -> action.run());
+        return row;
+    }
+
+
     private void buildUi() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(cBg());
@@ -894,10 +1393,10 @@ public class MainActivity extends Activity {
         titleCol.setOnClickListener(v -> showAccountDrawer());
         topBar.addView(titleCol, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        broadcastBtn = btn("广播 ›", v -> broadcastNext());
+        broadcastBtn = btn(t("broadcast_next"), v -> broadcastNext());
         broadcastBtn.setVisibility(View.GONE);
         topBar.addView(broadcastBtn);
-        approvalBtn = btn("待审批", v -> jumpToPendingApproval());
+        approvalBtn = btn(t("approval_btn"), v -> jumpToPendingApproval());
         approvalBtn.setTextColor(0xFFD64545);
         approvalBtn.setVisibility(View.GONE);
         topBar.addView(approvalBtn);
@@ -920,7 +1419,7 @@ public class MainActivity extends Activity {
         addressRow.setVisibility(View.GONE);
         addressBar = new EditText(this);
         addressBar.setSingleLine(true);
-        addressBar.setHint("输入网址或搜索");
+        addressBar.setHint(t("address_hint"));
         addressBar.setTextSize(14);
         addressBar.setTextColor(cText());
         addressBar.setHintTextColor(cMuted());
@@ -935,7 +1434,7 @@ public class MainActivity extends Activity {
         });
         addressRow.addView(addressBar, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button goBtn = btn("前往", v -> {
+        Button goBtn = btn(t("go"), v -> {
             navigate(addressBar.getText().toString());
             addressRow.setVisibility(View.GONE);
         });
@@ -950,6 +1449,7 @@ public class MainActivity extends Activity {
         progress = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
+        progress.setProgressTintList(ColorStateList.valueOf(cAccent()));
         progress.setVisibility(View.GONE);
         browser.addView(progress, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
@@ -963,15 +1463,15 @@ public class MainActivity extends Activity {
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setBackgroundColor(cCard());
         bottomBar.setPadding(dp(6), dp(2), dp(6), dp(2));
-        bottomBar.addView(iconBtn("‹", "后退",
+        bottomBar.addView(iconBtn("‹", t("back"),
                 v -> { if (webView != null && webView.canGoBack()) webView.goBack(); }));
-        bottomBar.addView(iconBtn("›", "前进",
+        bottomBar.addView(iconBtn("›", t("forward"),
                 v -> { if (webView != null && webView.canGoForward()) webView.goForward(); }));
-        bottomBar.addView(iconBtn("⟳", "刷新",
+        bottomBar.addView(iconBtn("⟳", t("refresh"),
                 v -> { if (webView != null) webView.reload(); }));
-        bottomBar.addView(iconBtn("◎", "账号", v -> showEnvManager()));
-        bottomBar.addView(iconBtn("☰", "群聊", v -> showGroups()));
-        bottomBar.addView(iconBtn("⋯", "更多", v -> showMenu()));
+        bottomBar.addView(iconBtn("◎", t("accounts"), v -> showEnvManager()));
+        bottomBar.addView(iconBtn("☰", t("groups"), v -> showGroups()));
+        bottomBar.addView(iconBtn("⋯", t("more"), v -> showMenu()));
         browser.addView(bottomBar);
         root.addView(browser, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -985,7 +1485,7 @@ public class MainActivity extends Activity {
         homeHead.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable headBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF1B0B3B, 0xFF4A2FBF, 0xFF2563EB});
+                new int[]{cBrand1(), cBrand2(), cBrand3()});
         float hr = dp(28);
         headBg.setCornerRadii(new float[]{0, 0, 0, 0, hr, hr, hr, hr});
         homeHead.setBackground(headBg);
@@ -996,12 +1496,12 @@ public class MainActivity extends Activity {
         brandRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView brand = text("千面", 30, Color.WHITE, true);
         brandRow.addView(brand);
-        TextView persona = text("PERSONA", 13, 0xFFBFD4FF, true);
+        TextView persona = text("PERSONA", 13, 0xCCFFFFFF, true);
         persona.setLetterSpacing(0.28f);
         persona.setPadding(dp(12), dp(8), 0, 0);
         brandRow.addView(persona);
         homeHead.addView(brandRow);
-        TextView slogan = text("千人千面 · 每个账号一张独立的脸", 12, 0xFFD8DEFF, false);
+        TextView slogan = text(t("slogan"), 12, 0xE6FFFFFF, false);
         slogan.setPadding(0, dp(4), 0, 0);
         homeHead.addView(slogan);
         homeSubtitle = text("", 13, Color.WHITE, true);
@@ -1010,7 +1510,7 @@ public class MainActivity extends Activity {
         homePage.addView(homeHead);
 
         homeSearch = new EditText(this);
-        homeSearch.setHint("搜索账号 / 平台 / 备注");
+        homeSearch.setHint(t("search_hint"));
         homeSearch.setSingleLine(true);
         homeSearch.setTextSize(14);
         homeSearch.setTextColor(cText());
@@ -1046,7 +1546,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         Button fab = new Button(this);
-        fab.setText("＋ 新建账号");
+        fab.setText(t("new_account_fab"));
         fab.setAllCaps(false);
         fab.setTextColor(Color.WHITE);
         fab.setTextSize(15);
@@ -1068,6 +1568,7 @@ public class MainActivity extends Activity {
 
         buildFloatBall(root);
         applyImmersive();
+        applyWindowColors();
         statusBar = new TextView(this); // kept for detail drawer text reuse
         envButton = new Button(this);  // legacy field, not shown
         setContentView(root);
@@ -1098,7 +1599,9 @@ public class MainActivity extends Activity {
         ball.setGravity(Gravity.CENTER);
         GradientDrawable g = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                new int[]{0xE62B1055, 0xE66C5CE7, 0xE62563EB});
+                new int[]{(cBrand1() & 0x00FFFFFF) | 0xE6000000,
+                        (cBrand2() & 0x00FFFFFF) | 0xE6000000,
+                        (cBrand3() & 0x00FFFFFF) | 0xE6000000});
         g.setShape(GradientDrawable.OVAL);
         g.setStroke(Math.max(1, dp(1)), 0x88FFFFFF);
         ball.setBackground(g);
@@ -1224,11 +1727,11 @@ public class MainActivity extends Activity {
                 Color.WHITE, true));
         col.addView(text(current == null ? "" : current.platformTag + " · "
                 + current.timezone + " · " + proxyLabel(current),
-                12, 0xFFD8DEFF, false));
+                12, 0xE6FFFFFF, false));
         headRow.addView(col, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (current != null && current.approvalPendingAt > 0) {
-            headRow.addView(chip("待审批", 0xFFE5484D, true));
+            headRow.addView(chip(t("pending_approval"), 0xFFE5484D, true));
         }
         head.addView(headRow);
         if (current != null) {
@@ -1245,7 +1748,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 } else if (v instanceof TextView) {
-                    ((TextView) v).setTextColor(0xFFD8DEFF);
+                    ((TextView) v).setTextColor(0xE6FFFFFF);
                 }
             }
             LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
@@ -1257,11 +1760,10 @@ public class MainActivity extends Activity {
         }
         layout.addView(head);
 
-        EditText addr = textField("输入网址或搜索",
+        EditText addr = textField(t("address_hint"),
                 webView == null || webView.getUrl() == null
                         ? "" : webView.getUrl());
-        addr.setBackground(rounded(night() ? 0xFF1B1E2A : 0xFFF7F7FB,
-                cBorder(), 999));
+        addr.setBackground(rounded(cTile(), cBorder(), 999));
         LinearLayout.LayoutParams addrLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1282,35 +1784,35 @@ public class MainActivity extends Activity {
         if (pending > 0) {
             final int fp = pending;
             layout.addView(alertCard("alert", 0xFFE5484D,
-                    "待审批 " + fp + " 个", "跳过去由你手动点允许", () -> {
+                    tf("approval_pending_n", fp), t("approval_tap_manual"), () -> {
                         if (dlg[0] != null) dlg[0].dismiss();
                         jumpToPendingApproval();
                     }));
         }
         if (broadcastQueue != null && broadcastIdx < broadcastQueue.size()) {
             layout.addView(alertCard("chat", cAccent(),
-                    "广播进行中", "填充下一个账号（手动发送）", () -> {
+                    t("broadcasting"), t("broadcast_next_hint"), () -> {
                         if (dlg[0] != null) dlg[0].dismiss();
                         broadcastNext();
                     }));
         }
 
-        layout.addView(gridLabel("浏览"));
+        layout.addView(gridLabel(t("browse")));
         LinearLayout grid1 = new LinearLayout(this);
         grid1.setOrientation(LinearLayout.HORIZONTAL);
-        grid1.addView(iconTile("back", "后退", () -> {
+        grid1.addView(iconTile("back", t("back"), () -> {
             if (webView != null && webView.canGoBack()) webView.goBack();
             if (dlg[0] != null) dlg[0].dismiss();
         }));
-        grid1.addView(iconTile("forward", "前进", () -> {
+        grid1.addView(iconTile("forward", t("forward"), () -> {
             if (webView != null && webView.canGoForward()) webView.goForward();
             if (dlg[0] != null) dlg[0].dismiss();
         }));
-        grid1.addView(iconTile("refresh", "刷新", () -> {
+        grid1.addView(iconTile("refresh", t("refresh"), () -> {
             if (webView != null) webView.reload();
             if (dlg[0] != null) dlg[0].dismiss();
         }));
-        grid1.addView(iconTile("home", "账号首页", () -> {
+        grid1.addView(iconTile("home", t("account_home"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             if (current != null) {
                 openAccountHome(current);
@@ -1318,48 +1820,48 @@ public class MainActivity extends Activity {
         }));
         layout.addView(grid1);
 
-        layout.addView(gridLabel("账号与工具"));
+        layout.addView(gridLabel(t("accounts_tools")));
         LinearLayout grid2 = new LinearLayout(this);
         grid2.setOrientation(LinearLayout.HORIZONTAL);
-        grid2.addView(iconTile("layers", "账号", () -> {
+        grid2.addView(iconTile("layers", t("accounts"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showEnvManager();
         }));
-        grid2.addView(iconTile("switch", "切账号", () -> {
+        grid2.addView(iconTile("switch", t("switch_account_tile"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showAccountDrawer();
         }));
-        grid2.addView(iconTile("chat", "群聊", () -> {
+        grid2.addView(iconTile("chat", t("groups"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showGroups();
         }));
-        grid2.addView(iconTile("gauge", "额度看板", () -> {
+        grid2.addView(iconTile("gauge", t("quota_board"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showQuotaBoard();
         }));
         layout.addView(grid2);
         LinearLayout grid3 = new LinearLayout(this);
         grid3.setOrientation(LinearLayout.HORIZONTAL);
-        grid3.addView(iconTile("shield", "指纹自查", () -> {
+        grid3.addView(iconTile("shield", t("selfcheck"), () -> {
             loadUrl(SelfCheck.URL);
             if (dlg[0] != null) dlg[0].dismiss();
         }));
-        grid3.addView(iconTile("bookmark", "书签", () -> {
+        grid3.addView(iconTile("bookmark", t("bookmarks"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showBookmarks();
         }));
-        grid3.addView(iconTile("sparkle", "刷新额度", () -> {
+        grid3.addView(iconTile("sparkle", t("refresh_quota"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             if (current != null) manualQuotaRefresh(current);
         }));
-        grid3.addView(iconTile("dots", "更多菜单", () -> {
+        grid3.addView(iconTile("dots", t("more_menu"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showMenu();
         }));
         layout.addView(grid3);
         LinearLayout grid4 = new LinearLayout(this);
         grid4.setOrientation(LinearLayout.HORIZONTAL);
-        grid4.addView(iconTile("gauge", "额度诊断", () -> {
+        grid4.addView(iconTile("gauge", t("quota_diag"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showQuotaDiag();
         }));
@@ -1381,8 +1883,7 @@ public class MainActivity extends Activity {
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
         tile.setPadding(dp(4), dp(12), dp(4), dp(10));
-        tile.setBackground(rippleBg(night() ? 0xFF1B1E2A : 0xFFF7F7FB,
-                cBorder(), 18));
+        tile.setBackground(rippleBg(cTile(), cBorder(), 18));
         tile.addView(iconBadge(icon, cAccent()));
         TextView lt = text(label, 12, cText(), false);
         lt.setPadding(0, dp(7), 0, 0);
@@ -1443,16 +1944,19 @@ public class MainActivity extends Activity {
         if (homeCards == null || store == null) return;
         int low = 0;
         for (Env e : store.envs) if (AccountLogic.quotaLow(e)) low++;
-        homeSubtitle.setText(store.envs.size() + " 个账号 · 在线 "
-                + poolViews.size() + "/" + pool.capacity()
-                + (low > 0 ? " · " + low + " 个额度将耗尽" : "")
-                + (multiProfile ? "" : " · 多Profile不支持"));
+        homeSubtitle.setText(tf("home_subtitle", store.envs.size(),
+                poolViews.size(), pool.capacity())
+                + (low > 0 ? tf("home_low_quota", low) : "")
+                + (multiProfile ? "" : t("home_no_multiprofile")));
         // platform chips
         homeChips.removeAllViews();
         Map<String, Integer> counts = AccountLogic.platformCounts(store.envs);
         for (Map.Entry<String, Integer> en : counts.entrySet()) {
             String key = en.getKey();
-            TextView c = chip(key + " " + en.getValue(),
+            String keyLabel = "全部".equals(key)
+                    ? (en() ? "All" : "全部")
+                    : "其他".equals(key) ? (en() ? "Other" : "其他") : key;
+            TextView c = chip(keyLabel + " " + en.getValue(),
                     platformColor(key), key.equals(accountPlatformFilter));
             c.setOnClickListener(v -> {
                 accountPlatformFilter = key;
@@ -1460,8 +1964,8 @@ public class MainActivity extends Activity {
             });
             homeChips.addView(c);
         }
-        TextView sortChip = chip(accountSortMode == AccountLogic.SORT_RECENT
-                ? "排序·最近" : "排序·名称", cMuted(), false);
+        TextView sortChip = chip(t(accountSortMode == AccountLogic.SORT_RECENT
+                ? "sort_recent" : "sort_name"), cMuted(), false);
         sortChip.setOnClickListener(v -> {
             accountSortMode = accountSortMode == AccountLogic.SORT_RECENT
                     ? AccountLogic.SORT_NAME : AccountLogic.SORT_RECENT;
@@ -1473,8 +1977,7 @@ public class MainActivity extends Activity {
                 homeSearch == null ? "" : homeSearch.getText().toString(),
                 accountPlatformFilter, accountSortMode);
         if (shown.isEmpty()) {
-            TextView empty = text("还没有账号\n点右下角「＋ 新建账号」，"
-                    + "选平台、绑节点，一号一环境一 IP。", 14, cMuted(), false);
+            TextView empty = text(t("home_empty"), 14, cMuted(), false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(32), dp(64), dp(32), dp(32));
             homeCards.addView(empty);
@@ -1498,7 +2001,7 @@ public class MainActivity extends Activity {
         TextView name = text(e.name, 17, cText(), true);
         name.setSingleLine(true);
         nameRow.addView(name);
-        if (e.pinned) nameRow.addView(chip("置顶", cAccent(), false));
+        if (e.pinned) nameRow.addView(chip(t("pinned"), cAccent(), false));
         col.addView(nameRow);
         LinearLayout tagRow = new LinearLayout(this);
         tagRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1508,10 +2011,11 @@ public class MainActivity extends Activity {
                     platformColor(e.platformTag), true));
         }
         boolean online = poolViews.containsKey(e.uuid);
-        tagRow.addView(chip(e == current ? "当前" : online ? "在线" : "离线",
+        tagRow.addView(chip(t(e == current ? "current"
+                : online ? "online" : "offline"),
                 online ? 0xFF2E9E5B : cMuted(), false));
         if (e.approvalPendingAt > 0) {
-            tagRow.addView(chip("待审批", 0xFFD64545, true));
+            tagRow.addView(chip(t("pending_approval"), 0xFFD64545, true));
         }
         col.addView(tagRow);
         row.addView(col, new LinearLayout.LayoutParams(
@@ -1543,49 +2047,34 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    /** Bottom-sheet style account switcher from the browser top bar. */
+    /** Bottom-sheet account switcher from the browser top bar. */
     private void showAccountDrawer() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(cBg());
-        layout.setPadding(0, dp(8), 0, dp(16));
-        TextView head = text("切换账号", 18, cText(), true);
-        head.setPadding(dp(20), dp(8), dp(20), dp(4));
-        layout.addView(head);
-        ScrollView scroll = new ScrollView(this);
         LinearLayout cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.VERTICAL);
-        for (Env e : AccountLogic.filterAndSort(store.envs, "", "全部",
-                accountSortMode)) {
-            cards.addView(accountCard(e));
-        }
-        scroll.addView(cards);
-        layout.addView(scroll);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(layout)
-                .setPositiveButton("账号首页", (d, w) -> showHome(true))
-                .setNegativeButton("关闭", null)
-                .create();
-        // card clicks inside the drawer should also close it
-        for (int i = 0; i < cards.getChildCount(); i++) {
-            View card = cards.getChildAt(i);
-            View.OnClickListener orig = null;
-            card.setOnClickListener(v -> dialog.dismiss());
-        }
-        dialog.show();
-        // rewire: dismiss then open (accountCard already handles open via
-        // its own listener, replaced above, so do it explicitly here)
+        cards.setPadding(0, dp(6), 0, dp(6));
         final List<Env> ordered = AccountLogic.filterAndSort(
                 store.envs, "", "全部", accountSortMode);
-        for (int i = 0; i < cards.getChildCount() && i < ordered.size(); i++) {
-            final Env e = ordered.get(i);
-            cards.getChildAt(i).setOnClickListener(v -> {
-                dialog.dismiss();
+        final SheetForm[] form = new SheetForm[1];
+        for (Env e : ordered) {
+            View card = accountCard(e);
+            // cards carry 16dp side margins; tighten inside the sheet
+            LinearLayout.LayoutParams lp =
+                    (LinearLayout.LayoutParams) card.getLayoutParams();
+            if (lp != null) lp.setMargins(0, dp(5), 0, dp(5));
+            card.setOnClickListener(v -> {
+                if (form[0] != null) form[0].dialog.dismiss();
                 showHome(false);
                 if (e != current) openAccount(e);
                 updateChrome();
             });
+            cards.addView(card);
         }
+        form[0] = showFormSheet(t("switch_account"),
+                tf("home_subtitle", store.envs.size(),
+                        poolViews.size(), pool.capacity()),
+                cards, true, t("account_home"), cAccent(),
+                () -> { showHome(true); return true; },
+                null, null, t("close"));
     }
 
     private void updateChrome() {
@@ -1595,8 +2084,8 @@ public class MainActivity extends Activity {
             String platform = current.platformTag == null
                     || current.platformTag.isEmpty()
                     ? "" : current.platformTag + " · ";
-            topSubtitle.setText(platform + (poolViews.containsKey(current.uuid)
-                    ? "在线" : "离线") + " · " + current.timezone
+            topSubtitle.setText(platform + t(poolViews.containsKey(current.uuid)
+                    ? "online" : "offline") + " · " + current.timezone
                     + " · " + proxyLabel(current));
             String nm = current.name == null || current.name.trim().isEmpty()
                     ? "?" : current.name.trim();
@@ -1774,7 +2263,7 @@ public class MainActivity extends Activity {
     private void openAccountHome(Env env) {
         String home = AccountLogic.effectiveHomeUrl(env);
         if (home.isEmpty()) {
-            toast("「" + env.name + "」还没设置账号首页，请在编辑里填平台或首页网址");
+            toast(en() ? "\u201c" + env.name + "\u201d has no home page yet; set platform or home URL in Edit" : "「" + env.name + "」还没设置账号首页，请在编辑里填平台或首页网址");
             showEditEnv(env);
             return;
         }
@@ -1789,7 +2278,7 @@ public class MainActivity extends Activity {
                 ProfileStore.getInstance().getOrCreateProfile(env.profileName());
                 WebViewCompat.setProfile(wv, env.profileName());
             } catch (Exception e) {
-                toast("设置环境 Profile 失败：" + e.getMessage());
+                toast((en() ? "Failed to set environment profile: " : "设置环境 Profile 失败：") + e.getMessage());
             }
         }
         WebSettings s = wv.getSettings();
@@ -1835,7 +2324,7 @@ public class MainActivity extends Activity {
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
                 } catch (Exception e) {
-                    toast("无法打开链接：" + url);
+                    toast((en() ? "Cannot open link: " : "无法打开链接：") + url);
                 }
                 return true;
             }
@@ -1845,7 +2334,8 @@ public class MainActivity extends Activity {
                 if (SelfCheck.URL.equals(req.getUrl().toString())) {
                     String html = SelfCheck.html(env, multiProfile,
                             SingBoxManager.FLAVOR + " · " + SingBoxManager.version(),
-                            realWebViewChromeVersion());
+                            realWebViewChromeVersion(), uiLang, night(),
+                            cAccent());
                     return new WebResourceResponse("text/html", "utf-8",
                             new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
                 }
@@ -1910,7 +2400,7 @@ public class MainActivity extends Activity {
             public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler,
                                            android.net.http.SslError error) {
                 handler.cancel();
-                toast("SSL 证书错误，已拦截：" + error.getUrl());
+                toast((en() ? "SSL certificate error, blocked: " : "SSL 证书错误，已拦截：") + error.getUrl());
             }
         });
 
@@ -1945,7 +2435,7 @@ public class MainActivity extends Activity {
         });
 
         wv.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            toast("下载链接已复制（v0.1 不内置下载，避免占用存储）");
+            toast(en() ? "Download link copied (no built-in downloader, to save storage)" : "下载链接已复制（v0.1 不内置下载，避免占用存储）");
             copyToClipboard(url);
         });
         return wv;
@@ -2015,7 +2505,7 @@ public class MainActivity extends Activity {
                 + "请检查环境「" + escapeHtml(env.name) + "」的代理/节点配置后重试。</p>"
                 + "</body></html>";
         if (webView != null) webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
-        toast("代理失败：" + error);
+        toast((en() ? "Proxy failed: " : "代理失败：") + error);
     }
 
     private static String escapeHtml(String s) {
@@ -2071,7 +2561,7 @@ public class MainActivity extends Activity {
 
     private void applyProxyRule(String rule, Runnable then) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            if (rule != null) toast("警告：本机 WebView 不支持 ProxyController，代理可能不生效");
+            if (rule != null) toast(en() ? "Warning: WebView lacks ProxyController; proxy may not apply" : "警告：本机 WebView 不支持 ProxyController，代理可能不生效");
             then.run();
             return;
         }
@@ -2137,8 +2627,8 @@ public class MainActivity extends Activity {
     }
 
     private String proxyLabel(Env e) {
-        if ("none".equals(e.proxyType)) return "直连";
-        if ("node".equals(e.proxyType)) return "节点";
+        if ("none".equals(e.proxyType)) return t("direct");
+        if ("node".equals(e.proxyType)) return t("node");
         if ("singbox-json".equals(e.proxyType)) return "sing-box JSON";
         return e.proxyType.toUpperCase() + " " + e.proxyHost + ":" + e.proxyPort;
     }
@@ -2162,7 +2652,7 @@ public class MainActivity extends Activity {
         hCol.setPadding(dp(12), 0, 0, 0);
         hCol.addView(text(e.name, 16, cText(), true));
         hCol.addView(text((e.platformTag == null || e.platformTag.isEmpty()
-                ? "自定义平台" : e.platformTag) + " · " + e.timezone
+                ? t("custom_platform") : e.platformTag) + " · " + e.timezone
                 + " · " + proxyLabel(e), 11, cMuted(), false));
         hRow.addView(hCol);
         header.addView(hRow);
@@ -2175,67 +2665,97 @@ public class MainActivity extends Activity {
         header.addView(q);
 
         List<MenuGroup> groups = new ArrayList<>();
-        groups.add(new MenuGroup("账号操作")
-                .add("home", "打开账号首页",
+        groups.add(new MenuGroup(t("account_actions"))
+                .add("home", t("open_account_home"),
                         AccountLogic.effectiveHomeUrl(e).isEmpty()
-                                ? "尚未设置首页" : AccountLogic.effectiveHomeUrl(e),
+                                ? t("no_home_yet") : AccountLogic.effectiveHomeUrl(e),
                         () -> openAccountHome(e))
-                .add("edit", "编辑账号", "平台 / 时区 / 语言 / 机型 / 代理 / 额度",
+                .add("edit", t("edit_account"), t("edit_account_sub"),
                         () -> showEditEnv(e))
-                .add("gauge", "额度录入 / 抓取",
-                        AccountLogic.isMuseAccount(e)
-                                ? "Muse 登录后自动获取，也可手动校准"
-                                : "手动录入或配置提取规则",
+                .add("gauge", t("quota_entry"),
+                        t(AccountLogic.isMuseAccount(e)
+                                ? "quota_entry_muse_sub" : "quota_entry_sub"),
                         () -> showQuotaEdit(e))
-                .addBadge("pin", e.pinned ? "取消置顶" : "置顶",
-                        "置顶账号排在列表最前",
-                        e.pinned ? "已置顶" : null, () -> {
+                .addBadge("pin", t(e.pinned ? "unpin" : "pinned"),
+                        t("pin_sub"),
+                        e.pinned ? t("pinned") : null, () -> {
                             e.pinned = !e.pinned;
                             e.touch();
                             store.save();
                             showEnvManager();
                         })
-                .add("copy", "克隆为新账号", "新指纹种子，登录态不复制", () -> {
-                    Env copy = e.copyAsNew(e.name + " 副本");
+                .add("copy", t("clone_account"), t("clone_sub"), () -> {
+                    Env copy = e.copyAsNew(e.name + t("copy_suffix"));
                     store.envs.add(copy);
                     store.save();
-                    toast("已克隆（新指纹种子，登录态不复制）");
+                    toast(t("cloned_toast"));
                     showEnvManager();
                 })
-                .add("export", "导出此账号", "加密同步文件，可导入电脑版",
+                .add("export", t("export_this"), t("export_this_sub"),
                         () -> showExportOptions(Collections.singletonList(e))));
-        groups.add(new MenuGroup("危险操作")
-                .addDanger("trash", "清除此账号数据", "删除 Cookie 等登录态，相当于退出登录",
+        groups.add(new MenuGroup(t("menu_danger"))
+                .addDanger("trash", t("clear_this_data"), t("clear_this_data_sub"),
                         () -> confirmClearEnvData(e))
-                .addDanger("alert", "删除账号", "账号与全部登录数据一并删除，不可恢复",
+                .addDanger("alert", t("delete_account"), t("delete_account_sub"),
                         () -> confirmDeleteEnv(e)));
         showMenuSheet(e.name, null, header, groups);
     }
 
     private void promptNewEnv() {
-        EditText nameInput = new EditText(this);
-        nameInput.setHint("账号名称");
-        nameInput.setText("账号 " + (store.envs.size() + 1));
-        Spinner platformSpinner = new Spinner(this);
-        String[] platforms = {"Muse", "Gemini", "ChatGPT", "自定义（编辑里填）"};
-        platformSpinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, platforms));
-        EditText linkInput = new EditText(this);
-        linkInput.setHint("可选：粘贴节点/代理链接（vless://、socks5:// 等）");
-        TextView tip = new TextView(this);
-        tip.setText("默认 Muse 预设，首页自动填好。Gemini/ChatGPT 登录风控较严："
-                + "一号一环境一 IP，不要频繁切换出口。");
-        tip.setTextSize(12);
-        LinearLayout layout = vertical(label("平台"), platformSpinner,
-                label("名称"), nameInput, label("代理/节点（可选）"), linkInput, tip);
-        new AlertDialog.Builder(this)
-                .setTitle("新建账号（随机生成一套一致的设备指纹）")
-                .setView(layout)
-                .setPositiveButton("创建并打开", (d, w) -> {
-                    Env e = Env.createRandom(nameInput.getText().toString().trim().isEmpty()
-                            ? "未命名账号" : nameInput.getText().toString().trim());
+        String[] platforms = {"Muse", "Gemini", "ChatGPT"};
+        PlatformPicker picker = new PlatformPicker(0, null);
+        EditText nameInput = textField(t("account_name_hint"),
+                tf("account_n", store.envs.size() + 1));
+        nameInput.setSelectAllOnFocus(true);
+        EditText linkInput = multiField(t("proxy_link_hint"), "", 2, 4);
+        linkInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        Button pasteBtn = ghostBtn(t("paste"), v -> {
+            ClipboardManager cm = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            CharSequence clip = cm != null && cm.hasPrimaryClip()
+                    && cm.getPrimaryClip().getItemCount() > 0
+                    ? cm.getPrimaryClip().getItemAt(0).coerceToText(this)
+                    : null;
+            if (clip == null || clip.toString().trim().isEmpty()) {
+                toast(t("clipboard_empty"));
+                return;
+            }
+            linkInput.setText(clip.toString().trim());
+            linkInput.setSelection(linkInput.getText().length());
+            toast(t("pasted"));
+        });
+        LinearLayout linkRow = new LinearLayout(this);
+        linkRow.setOrientation(LinearLayout.HORIZONTAL);
+        linkRow.setGravity(Gravity.CENTER_VERTICAL);
+        linkRow.addView(linkInput, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pasteLp.setMargins(dp(8), 0, 0, 0);
+        pasteBtn.setLayoutParams(pasteLp);
+        linkRow.addView(pasteBtn);
+
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(2), dp(4), dp(2), dp(2));
+        layout.addView(label(t("platform")));
+        layout.addView(picker.view);
+        layout.addView(label(t("name")));
+        layout.addView(nameInput);
+        layout.addView(label(t("proxy_node_optional")));
+        layout.addView(linkRow);
+        layout.addView(tipText(t("proxy_formats")));
+        layout.addView(tipText(t("new_account_tip")));
+
+        showFormSheet(t("new_account_title"), t("new_account_sub"),
+                layout, false, t("create_open"), cAccent(), () -> {
+                    String name = nameInput.getText().toString().trim();
+                    Env e = Env.createRandom(name.isEmpty()
+                            ? t("unnamed_account") : name);
                     alignToRealWebView(e);
-                    int pos = platformSpinner.getSelectedItemPosition();
+                    int pos = picker.selected;
                     if (pos < 3) {
                         AccountLogic.applyPlatformPreset(e, platforms[pos]);
                     } else {
@@ -2243,15 +2763,17 @@ public class MainActivity extends Activity {
                         e.homeUrl = "";
                     }
                     String link = linkInput.getText().toString().trim();
-                    if (!link.isEmpty()) applyLinkToEnv(e, link);
+                    String linkDesc = link.isEmpty()
+                            ? null : applyLinkToEnv(e, link);
                     store.envs.add(e);
                     store.save();
+                    if (linkDesc != null) toast(linkDesc);
                     showHome(false);
                     switchToEnv(e, AccountLogic.effectiveHomeUrl(e).isEmpty()
-                                    ? SelfCheck.URL : AccountLogic.effectiveHomeUrl(e));
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                            ? SelfCheck.URL
+                            : AccountLogic.effectiveHomeUrl(e));
+                    return true;
+                }, null, null, t("cancel"));
     }
 
     /** Classify a pasted link into env proxy fields. Returns description. */
@@ -2301,67 +2823,55 @@ public class MainActivity extends Activity {
     }
 
     private void showEditEnv(Env e) {
-        EditText nameInput = textField("名称", e.name);
-        EditText noteInput = textField("备注（可选）", e.note);
+        EditText nameInput = textField(en() ? "Name" : "名称", e.name);
+        EditText noteInput = textField(en() ? "Note (optional)" : "备注（可选）", e.note);
 
         // ---------- 账号（平台/首页/置顶/额度） ----------
-        Spinner platformSpinner = new Spinner(this);
-        String[] platformLabels = {"平台预设：Muse", "平台预设：Gemini",
-                "平台预设：ChatGPT", "自定义平台（下方手填）"};
-        platformSpinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, platformLabels));
         int presetIdx = 3;
         for (int i = 0; i < AccountLogic.PLATFORM_PRESETS.length; i++) {
             if (AccountLogic.PLATFORM_PRESETS[i][0].equalsIgnoreCase(e.platformTag)) {
                 presetIdx = i;
             }
         }
-        platformSpinner.setSelection(presetIdx);
-        EditText platformInput = textField("平台标签（如 Muse）", e.platformTag);
-        EditText homeInput = textField("账号首页 URL", e.homeUrl);
+        EditText platformInput = textField(en() ? "Platform tag (e.g. Muse)" : "平台标签（如 Muse）", e.platformTag);
+        EditText homeInput = textField(en() ? "Account home URL" : "账号首页 URL", e.homeUrl);
         CheckBox pinnedBox = new CheckBox(this);
-        pinnedBox.setText("置顶（账号列表排前面）");
+        pinnedBox.setText(en() ? "Pinned (first in account list)" : "置顶（账号列表排前面）");
+        styledCheck(pinnedBox);
         pinnedBox.setChecked(e.pinned);
-        EditText quotaRemInput = decimalField("额度剩余（空=未录入）",
+        EditText quotaRemInput = decimalField(en() ? "Quota remaining (empty = unset)" : "额度剩余（空=未录入）",
                 e.quotaRemaining < 0 ? "" : trimNum(e.quotaRemaining));
-        EditText quotaUsedInput = decimalField("额度已用（空=未录入）",
+        EditText quotaUsedInput = decimalField(en() ? "Quota used (empty = unset)" : "额度已用（空=未录入）",
                 e.quotaUsed < 0 ? "" : trimNum(e.quotaUsed));
-        EditText quotaTotalInput = decimalField("额度总额（空=未录入）",
+        EditText quotaTotalInput = decimalField(en() ? "Quota total (empty = unset)" : "额度总额（空=未录入）",
                 e.quotaTotal < 0 ? "" : trimNum(e.quotaTotal));
-        EditText quotaUnitInput = textField("额度单位（% / tokens / 次）", e.quotaUnit);
-        EditText quotaResetInput = textField("重置时间（yyyy-MM-dd HH:mm，可空）",
+        EditText quotaUnitInput = textField(en() ? "Quota unit (% / tokens / times)" : "额度单位（% / tokens / 次）", e.quotaUnit);
+        EditText quotaResetInput = textField(en() ? "Reset time (yyyy-MM-dd HH:mm, optional)" : "重置时间（yyyy-MM-dd HH:mm，可空）",
                 e.quotaResetAt > 0 ? new java.text.SimpleDateFormat(
                         "yyyy-MM-dd HH:mm", java.util.Locale.ROOT)
                         .format(new java.util.Date(e.quotaResetAt)) : "");
-        EditText quotaNoteInput = textField("额度备注", e.quotaNote);
-        EditText quotaUrlInput = textField("额度页 URL（抓取用，需先登录核对）", e.quotaUrl);
-        EditText quotaSelectorInput = textField("提取选择器 CSS（可空）", e.quotaSelector);
-        EditText quotaRegexInput = textField("提取正则（组1=数字，可空）", e.quotaRegex);
-        EditText quotaThresholdInput = decimalField("低额度提醒阈值（空=不提醒）",
+        EditText quotaNoteInput = textField(en() ? "Quota note" : "额度备注", e.quotaNote);
+        EditText quotaUrlInput = textField(en() ? "Quota page URL (for fetching; verify after login)" : "额度页 URL（抓取用，需先登录核对）", e.quotaUrl);
+        EditText quotaSelectorInput = textField(en() ? "Extraction CSS selector (optional)" : "提取选择器 CSS（可空）", e.quotaSelector);
+        EditText quotaRegexInput = textField(en() ? "Extraction regex (group 1 = number, optional)" : "提取正则（组1=数字，可空）", e.quotaRegex);
+        EditText quotaThresholdInput = decimalField(en() ? "Low-quota threshold (empty = off)" : "低额度提醒阈值（空=不提醒）",
                 e.quotaThreshold < 0 ? "" : trimNum(e.quotaThreshold));
-        TextView quotaHint = new TextView(this);
-        quotaHint.setTextSize(12);
+        TextView quotaHint = tipText("");
         quotaHint.setText(AccountLogic.quotaPageHint(e.platformTag));
-        platformSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            private boolean first = true;
-            @Override public void onItemSelected(AdapterView<?> parent, View v,
-                                                 int pos, long id) {
-                if (first) { first = false; return; }
-                if (pos < 3) {
-                    platformInput.setText(AccountLogic.PLATFORM_PRESETS[pos][0]);
-                    homeInput.setText(AccountLogic.PLATFORM_PRESETS[pos][1]);
-                    // 额度页预置：手填过的不覆盖，空的/旧预置的跟随平台
-                    String curQuota = quotaUrlInput.getText().toString().trim();
-                    if (curQuota.isEmpty()
-                            || AccountLogic.isPresetQuotaUrl(curQuota)) {
-                        quotaUrlInput.setText(
-                                AccountLogic.PLATFORM_PRESETS[pos][3]);
-                    }
-                    quotaHint.setText(AccountLogic.quotaPageHint(
-                            AccountLogic.PLATFORM_PRESETS[pos][0]));
+        PlatformPicker platformPicker = new PlatformPicker(presetIdx, pos -> {
+            if (pos < 3) {
+                platformInput.setText(AccountLogic.PLATFORM_PRESETS[pos][0]);
+                homeInput.setText(AccountLogic.PLATFORM_PRESETS[pos][1]);
+                // 额度页预置：手填过的不覆盖，空的/旧预置的跟随平台
+                String curQuota = quotaUrlInput.getText().toString().trim();
+                if (curQuota.isEmpty()
+                        || AccountLogic.isPresetQuotaUrl(curQuota)) {
+                    quotaUrlInput.setText(
+                            AccountLogic.PLATFORM_PRESETS[pos][3]);
                 }
+                quotaHint.setText(AccountLogic.quotaPageHint(
+                        AccountLogic.PLATFORM_PRESETS[pos][0]));
             }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
 
         // ---------- 环境信息（地区/时区/语言/机型/高级） ----------
@@ -2372,27 +2882,24 @@ public class MainActivity extends Activity {
             regionLabels[i + 1] = Env.REGION_PRESETS[i][1] + " · "
                     + Env.REGION_PRESETS[i][2] + " · " + Env.REGION_PRESETS[i][4];
         }
-        regionSpinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, regionLabels));
+        regionSpinner.setAdapter(themedAdapter(regionLabels));
 
         Spinner tzSpinner = new Spinner(this);
         String[] tzLabels = new String[Env.COMMON_TIMEZONES.length + 1];
         tzLabels[0] = "常用时区（选择后填入下方）";
         System.arraycopy(Env.COMMON_TIMEZONES, 0, tzLabels, 1,
                 Env.COMMON_TIMEZONES.length);
-        tzSpinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, tzLabels));
-        EditText tzInput = textField("时区（IANA 名，如 Asia/Tokyo）", e.timezone);
+        tzSpinner.setAdapter(themedAdapter(tzLabels));
+        EditText tzInput = textField(en() ? "Timezone (IANA name, e.g. Asia/Tokyo)" : "时区（IANA 名，如 Asia/Tokyo）", e.timezone);
 
         Spinner langSpinner = new Spinner(this);
         String[] langLabels = new String[Env.COMMON_LANGUAGES.length + 1];
         langLabels[0] = "常用语言（选择后填入下方）";
         System.arraycopy(Env.COMMON_LANGUAGES, 0, langLabels, 1,
                 Env.COMMON_LANGUAGES.length);
-        langSpinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, langLabels));
-        EditText langInput = textField("语言（如 ja-JP）", e.language);
-        EditText langsInput = textField("语言列表 languages（逗号分隔）", e.languages);
+        langSpinner.setAdapter(themedAdapter(langLabels));
+        EditText langInput = textField(en() ? "Language (e.g. ja-JP)" : "语言（如 ja-JP）", e.language);
+        EditText langsInput = textField(en() ? "Languages list (comma-separated)" : "语言列表 languages（逗号分隔）", e.languages);
 
         TextView warnView = new TextView(this);
         warnView.setTextSize(12);
@@ -2409,27 +2916,24 @@ public class MainActivity extends Activity {
         deviceLabels[0] = "机型模板（选择后屏幕/DPR/CPU/内存/WebGL 成套套用）";
         System.arraycopy(Env.deviceTemplateLabels(), 0, deviceLabels, 1,
                 deviceLabels.length - 1);
-        deviceSpinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, deviceLabels));
+        deviceSpinner.setAdapter(themedAdapter(deviceLabels));
 
-        EditText brandInput = textField("品牌 brand", e.brand);
-        EditText modelInput = textField("机型 model", e.model);
-        EditText androidVerInput = textField("安卓版本（如 14）", e.androidVersion);
-        EditText chromeVerInput = textField("Chrome 版本", e.chromeVersion);
-        EditText uaInput = new EditText(this);
-        uaInput.setHint("User-Agent（留空按机型自动生成）");
-        uaInput.setText(e.userAgent);
-        uaInput.setMinLines(2);
-        uaInput.setMaxLines(4);
+        EditText brandInput = textField(en() ? "Brand" : "品牌 brand", e.brand);
+        EditText modelInput = textField(en() ? "Model" : "机型 model", e.model);
+        EditText androidVerInput = textField(en() ? "Android version (e.g. 14)" : "安卓版本（如 14）", e.androidVersion);
+        EditText chromeVerInput = textField(en() ? "Chrome version" : "Chrome 版本", e.chromeVersion);
+        EditText uaInput = multiField(en()
+                ? "User-Agent (empty = generated from model)"
+                : "User-Agent（留空按机型自动生成）", e.userAgent, 2, 4);
         final String originalUa = e.userAgent;
-        EditText screenWInput = numberField("屏幕宽（CSS px）", String.valueOf(e.screenWidth));
-        EditText screenHInput = numberField("屏幕高（CSS px）", String.valueOf(e.screenHeight));
-        EditText dprInput = decimalField("DPR（设备像素比）", trimNum(e.dpr));
-        EditText coresInput = numberField("CPU 核数", String.valueOf(e.hardwareConcurrency));
-        EditText memInput = decimalField("内存 deviceMemory（GB）", trimNum(e.deviceMemory));
+        EditText screenWInput = numberField(en() ? "Screen width (CSS px)" : "屏幕宽（CSS px）", String.valueOf(e.screenWidth));
+        EditText screenHInput = numberField(en() ? "Screen height (CSS px)" : "屏幕高（CSS px）", String.valueOf(e.screenHeight));
+        EditText dprInput = decimalField(en() ? "DPR (device pixel ratio)" : "DPR（设备像素比）", trimNum(e.dpr));
+        EditText coresInput = numberField(en() ? "CPU cores" : "CPU 核数", String.valueOf(e.hardwareConcurrency));
+        EditText memInput = decimalField(en() ? "Memory deviceMemory (GB)" : "内存 deviceMemory（GB）", trimNum(e.deviceMemory));
         EditText webglVendorInput = textField("WebGL vendor", e.webglVendor);
         EditText webglRendererInput = textField("WebGL renderer", e.webglRenderer);
-        EditText seedInput = textField("指纹种子 seed（整数，改了等于换噪声指纹）",
+        EditText seedInput = textField(en() ? "Fingerprint seed (integer; changing = new noise fingerprint)" : "指纹种子 seed（整数，改了等于换噪声指纹）",
                 String.valueOf(e.seed));
         seedInput.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_FLAG_SIGNED);
@@ -2461,7 +2965,7 @@ public class MainActivity extends Activity {
                 "一键对齐真机 WebView Chrome 版本"
                         + (realChrome == null ? "（未能检测到真机版本）" : "（" + realChrome + "）"),
                 v -> {
-                    if (realChrome == null) { toast("未能检测到真机 WebView 版本"); return; }
+                    if (realChrome == null) { toast(en() ? "Could not detect real WebView version" : "未能检测到真机 WebView 版本"); return; }
                     chromeVerInput.setText(realChrome);
                     Env probe = new Env();
                     probe.model = modelInput.getText().toString().trim().isEmpty()
@@ -2470,7 +2974,7 @@ public class MainActivity extends Activity {
                     probe.chromeVersion = realChrome;
                     uaInput.setText(probe.buildUserAgent());
                     refreshChromeWarn.run();
-                    toast("已对齐为 Chrome " + realChrome + "，保存后生效");
+                    toast(en() ? "Aligned to Chrome " + realChrome + "; save to apply" : "已对齐为 Chrome " + realChrome + "，保存后生效");
                 });
 
         // Preset pickers write into the text fields; fields stay editable.
@@ -2542,207 +3046,193 @@ public class MainActivity extends Activity {
         String[] types = {"直连", "HTTP 代理", "HTTPS 代理", "SOCKS5 代理",
                 "节点链接（VLESS/VMess/Trojan/SS/Hy2/TUIC/AnyTLS）", "sing-box JSON（高级）"};
         String[] typeValues = {"none", "http", "https", "socks5", "node", "singbox-json"};
-        typeSpinner.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, types));
+        typeSpinner.setAdapter(themedAdapter(types));
         for (int i = 0; i < typeValues.length; i++) {
             if (typeValues[i].equals(e.proxyType)) typeSpinner.setSelection(i);
         }
-        EditText hostInput = textField("代理服务器 host（HTTP/HTTPS/SOCKS5 用）", e.proxyHost);
-        EditText portInput = textField("端口", e.proxyPort > 0 ? String.valueOf(e.proxyPort) : "");
+        EditText hostInput = textField(en() ? "Proxy host (HTTP/HTTPS/SOCKS5)" : "代理服务器 host（HTTP/HTTPS/SOCKS5 用）", e.proxyHost);
+        EditText portInput = textField(en() ? "Port" : "端口", e.proxyPort > 0 ? String.valueOf(e.proxyPort) : "");
         portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        EditText userInput = textField("账号（可空）", e.proxyUser);
-        EditText passInput = textField("密码（可空）", e.proxyPass);
+        EditText userInput = textField(en() ? "Username (optional)" : "账号（可空）", e.proxyUser);
+        EditText passInput = textField(en() ? "Password (optional)" : "密码（可空）", e.proxyPass);
         passInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText linkInput = new EditText(this);
-        linkInput.setHint("粘贴分享链接或 sing-box outbound JSON");
-        linkInput.setText(e.proxyLink);
-        linkInput.setMinLines(2);
-        linkInput.setMaxLines(5);
+        EditText linkInput = multiField(en()
+                ? "Paste a share link or sing-box outbound JSON"
+                : "粘贴分享链接或 sing-box outbound JSON", e.proxyLink, 2, 5);
 
         LinearLayout layout = vertical(
-                label("名称"), nameInput, label("备注"), noteInput,
-                label("—— 账号 ——"),
-                label("平台预设"), platformSpinner,
-                label("平台标签"), platformInput,
-                label("账号首页 URL"), homeInput, pinnedBox,
-                label("—— 额度 ——"),
-                label("剩余"), quotaRemInput,
-                label("已用"), quotaUsedInput,
-                label("总额"), quotaTotalInput,
-                label("单位"), quotaUnitInput,
-                label("重置时间"), quotaResetInput,
-                label("备注"), quotaNoteInput,
-                label("—— 自动提取规则 ——"),
+                label(en() ? "Name" : "名称"), nameInput, label(en() ? "Note" : "备注"), noteInput,
+                label(en() ? "—— Account ——" : "—— 账号 ——"),
+                label(en() ? "Platform preset" : "平台预设"), platformPicker.view,
+                label(en() ? "Platform tag" : "平台标签"), platformInput,
+                label(en() ? "Account home URL" : "账号首页 URL"), homeInput, pinnedBox,
+                label(en() ? "—— Quota ——" : "—— 额度 ——"),
+                label(en() ? "Remaining" : "剩余"), quotaRemInput,
+                label(en() ? "Used" : "已用"), quotaUsedInput,
+                label(en() ? "Total" : "总额"), quotaTotalInput,
+                label(en() ? "Unit" : "单位"), quotaUnitInput,
+                label(en() ? "Reset time" : "重置时间"), quotaResetInput,
+                label(en() ? "Note" : "备注"), quotaNoteInput,
+                label(en() ? "—— Auto-extraction ——" : "—— 自动提取规则 ——"),
                 quotaHint,
-                label("额度页 URL"), quotaUrlInput,
-                label("提取选择器 CSS"), quotaSelectorInput,
-                label("提取正则"), quotaRegexInput,
-                label("低额度提醒阈值"), quotaThresholdInput,
-                label("—— 环境信息 ——"),
-                label("地区预设"), regionSpinner,
-                label("时区"), tzSpinner, tzInput,
-                label("语言"), langSpinner, langInput, langsInput,
+                label(en() ? "Quota page URL" : "额度页 URL"), quotaUrlInput,
+                label(en() ? "Extraction CSS selector" : "提取选择器 CSS"), quotaSelectorInput,
+                label(en() ? "Extraction regex" : "提取正则"), quotaRegexInput,
+                label(en() ? "Low-quota alert threshold" : "低额度提醒阈值"), quotaThresholdInput,
+                label(en() ? "—— Environment ——" : "—— 环境信息 ——"),
+                label(en() ? "Region preset" : "地区预设"), styledSpinner(regionSpinner),
+                label(en() ? "Timezone" : "时区"), styledSpinner(tzSpinner), tzInput,
+                label(en() ? "Language" : "语言"), styledSpinner(langSpinner), langInput, langsInput,
                 warnView,
-                label("机型模板（当前：" + e.brand + " " + e.model + "）"), deviceSpinner,
-                label("—— 高级（手动改） ——"),
-                label("品牌"), brandInput,
-                label("机型"), modelInput,
-                label("安卓版本"), androidVerInput,
-                label("Chrome 版本"), chromeVerInput,
+                label("机型模板（当前：" + e.brand + " " + e.model + "）"), styledSpinner(deviceSpinner),
+                label(en() ? "—— Advanced (manual) ——" : "—— 高级（手动改） ——"),
+                label(en() ? "Brand" : "品牌"), brandInput,
+                label(en() ? "Model" : "机型"), modelInput,
+                label(en() ? "Android version" : "安卓版本"), androidVerInput,
+                label(en() ? "Chrome version" : "Chrome 版本"), chromeVerInput,
                 chromeWarnView, alignChromeBtn,
                 label("User-Agent"), uaInput,
-                label("屏幕宽"), screenWInput,
-                label("屏幕高"), screenHInput,
+                label(en() ? "Screen width" : "屏幕宽"), screenWInput,
+                label(en() ? "Screen height" : "屏幕高"), screenHInput,
                 label("DPR"), dprInput,
-                label("CPU 核数"), coresInput,
-                label("内存 GB"), memInput,
+                label(en() ? "CPU cores" : "CPU 核数"), coresInput,
+                label(en() ? "Memory GB" : "内存 GB"), memInput,
                 label("WebGL vendor"), webglVendorInput,
                 label("WebGL renderer"), webglRendererInput,
-                label("指纹种子"), seedInput, reseedBtn,
-                label("—— 代理 ——"),
-                label("代理类型"), typeSpinner,
-                label("代理主机"), hostInput,
-                label("代理端口"), portInput,
-                label("代理账号"), userInput,
-                label("代理密码"), passInput,
-                label("节点链接 / JSON"), linkInput);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(layout);
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("编辑环境 · " + e.name + "\n" + e.summary())
-                .setView(scroll)
-                .setPositiveButton("保存", null)
-                .setNeutralButton("识别链接并测试解析", null)
-                .setNegativeButton("取消", null)
-                .create();
-        dialog.setOnShowListener(d -> {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                String link = linkInput.getText().toString().trim();
-                if (link.isEmpty()) { toast("请先粘贴链接"); return; }
-                Env probe = new Env();
-                String desc = applyLinkToEnv(probe, link);
-                for (int i = 0; i < typeValues.length; i++) {
-                    if (typeValues[i].equals(probe.proxyType)) typeSpinner.setSelection(i);
-                }
-                if (!probe.proxyHost.isEmpty()) hostInput.setText(probe.proxyHost);
-                if (probe.proxyPort > 0) portInput.setText(String.valueOf(probe.proxyPort));
-                userInput.setText(probe.proxyUser);
-                passInput.setText(probe.proxyPass);
-                testParse(probe, desc);
-            });
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                // Validate identity fields first; abort without saving on error.
-                String tz = tzInput.getText().toString().trim();
-                if (!Env.isValidTimezone(tz)) {
-                    toast("时区不合法，请输入 IANA 时区名，如 Asia/Tokyo");
-                    return;
-                }
-                String lang = langInput.getText().toString().trim();
-                if (!Env.isValidLanguage(lang)) {
-                    toast("语言格式不对，如 ja-JP / en-US / zh-CN");
-                    return;
-                }
-                int screenW, screenH, cores;
-                double dpr, mem;
-                long seed;
-                try {
-                    screenW = Integer.parseInt(screenWInput.getText().toString().trim());
-                    screenH = Integer.parseInt(screenHInput.getText().toString().trim());
-                    cores = Integer.parseInt(coresInput.getText().toString().trim());
-                    dpr = Double.parseDouble(dprInput.getText().toString().trim());
-                    mem = Double.parseDouble(memInput.getText().toString().trim());
-                    seed = Long.parseLong(seedInput.getText().toString().trim());
-                } catch (NumberFormatException ex) {
-                    toast("高级项有非数字内容，请检查屏幕/DPR/CPU/内存/种子");
-                    return;
-                }
-                if (screenW < 100 || screenW > 4000 || screenH < 100 || screenH > 4000
-                        || cores < 1 || cores > 32 || dpr < 0.5 || dpr > 5
-                        || mem < 0.25 || mem > 64) {
-                    toast("高级项数值超出合理范围（屏幕100-4000、DPR 0.5-5、CPU 1-32、内存0.25-64）");
-                    return;
-                }
-                double qRem, qUsed, qTotal, qThreshold;
-                long qReset;
-                try {
-                    qRem = parseQuotaField(quotaRemInput);
-                    qUsed = parseQuotaField(quotaUsedInput);
-                    qTotal = parseQuotaField(quotaTotalInput);
-                    qThreshold = parseQuotaField(quotaThresholdInput);
-                    qReset = parseResetTime(quotaResetInput.getText().toString().trim());
-                } catch (Exception ex) {
-                    toast("额度字段格式不对：" + ex.getMessage());
-                    return;
-                }
-                e.name = nameInput.getText().toString().trim().isEmpty()
-                        ? e.name : nameInput.getText().toString().trim();
-                e.note = noteInput.getText().toString().trim();
-                e.platformTag = platformInput.getText().toString().trim();
-                e.homeUrl = homeInput.getText().toString().trim();
-                e.pinned = pinnedBox.isChecked();
-                if (qRem != e.quotaRemaining || qUsed != e.quotaUsed
-                        || qTotal != e.quotaTotal) {
-                    e.quotaUpdatedAt = System.currentTimeMillis();
-                }
-                e.quotaRemaining = qRem;
-                e.quotaUsed = qUsed;
-                e.quotaTotal = qTotal;
-                e.quotaUnit = quotaUnitInput.getText().toString().trim();
-                e.quotaResetAt = qReset;
-                e.quotaNote = quotaNoteInput.getText().toString().trim();
-                e.quotaUrl = quotaUrlInput.getText().toString().trim();
-                e.quotaSelector = quotaSelectorInput.getText().toString().trim();
-                e.quotaRegex = quotaRegexInput.getText().toString().trim();
-                e.quotaThreshold = qThreshold;
-                // identity
-                e.timezone = tz;
-                e.language = lang;
-                String langs = langsInput.getText().toString().trim();
-                e.languages = langs.isEmpty() ? Env.languagesFor(lang) : langs;
-                e.brand = brandInput.getText().toString().trim();
-                e.model = modelInput.getText().toString().trim().isEmpty()
-                        ? e.model : modelInput.getText().toString().trim();
-                e.androidVersion = androidVerInput.getText().toString().trim();
-                e.chromeVersion = chromeVerInput.getText().toString().trim();
-                String ua = uaInput.getText().toString().trim();
-                // UA untouched but model/version changed -> rebuild to stay consistent.
-                e.userAgent = (ua.isEmpty() || ua.equals(originalUa))
-                        ? e.buildUserAgent() : ua;
-                e.screenWidth = screenW;
-                e.screenHeight = screenH;
-                e.dpr = dpr;
-                e.hardwareConcurrency = cores;
-                e.deviceMemory = mem;
-                e.webglVendor = webglVendorInput.getText().toString().trim();
-                e.webglRenderer = webglRendererInput.getText().toString().trim();
-                e.seed = seed;
-                // proxy
-                e.proxyType = typeValues[typeSpinner.getSelectedItemPosition()];
-                e.proxyHost = hostInput.getText().toString().trim();
-                try {
-                    e.proxyPort = Integer.parseInt(portInput.getText().toString().trim());
-                } catch (NumberFormatException ex) {
-                    e.proxyPort = 0;
-                }
-                e.proxyUser = userInput.getText().toString().trim();
-                e.proxyPass = passInput.getText().toString();
-                e.proxyLink = linkInput.getText().toString().trim();
-                e.touch();
-                store.save();
-                dialog.dismiss();
-                String w = Env.consistencyWarning(e.language, e.timezone);
-                toast(w == null ? "已保存" : "已保存（注意语言/时区地区不一致）");
-                destroyEnvView(e);
-                if (e == current) {
-                    appliedProxyKey = null;
-                    String restore = AccountLogic.sanitizeLastUrl(e);
-                    switchToEnv(e, restore.isEmpty() ? SelfCheck.URL : restore,
-                            null, true);
-                } else updateChrome();
-            });
-        });
-        dialog.show();
+                label(en() ? "Fingerprint seed" : "指纹种子"), seedInput, reseedBtn,
+                label(en() ? "—— Proxy ——" : "—— 代理 ——"),
+                label(en() ? "Proxy type" : "代理类型"), styledSpinner(typeSpinner),
+                label(en() ? "Proxy host" : "代理主机"), hostInput,
+                label(en() ? "Proxy port" : "代理端口"), portInput,
+                label(en() ? "Proxy username" : "代理账号"), userInput,
+                label(en() ? "Proxy password" : "代理密码"), passInput,
+                label(en() ? "Node link / JSON" : "节点链接 / JSON"), linkInput);
+        layout.setPadding(dp(2), dp(2), dp(2), dp(8));
+        showFormSheet(tf("edit_env_title", e.name), e.summary(),
+                layout, true, t("save"), cAccent(), () -> {
+            // Validate identity fields first; abort without saving on error.
+            String tz = tzInput.getText().toString().trim();
+            if (!Env.isValidTimezone(tz)) {
+                toast(en() ? "Invalid timezone; enter an IANA name like Asia/Tokyo" : "时区不合法，请输入 IANA 时区名，如 Asia/Tokyo");
+                return false;
+            }
+            String lang = langInput.getText().toString().trim();
+            if (!Env.isValidLanguage(lang)) {
+                toast(en() ? "Bad language format, e.g. ja-JP / en-US / zh-CN" : "语言格式不对，如 ja-JP / en-US / zh-CN");
+                return false;
+            }
+            int screenW, screenH, cores;
+            double dpr, mem;
+            long seed;
+            try {
+                screenW = Integer.parseInt(screenWInput.getText().toString().trim());
+                screenH = Integer.parseInt(screenHInput.getText().toString().trim());
+                cores = Integer.parseInt(coresInput.getText().toString().trim());
+                dpr = Double.parseDouble(dprInput.getText().toString().trim());
+                mem = Double.parseDouble(memInput.getText().toString().trim());
+                seed = Long.parseLong(seedInput.getText().toString().trim());
+            } catch (NumberFormatException ex) {
+                toast(en() ? "Advanced fields contain non-numbers; check screen/DPR/CPU/memory/seed" : "高级项有非数字内容，请检查屏幕/DPR/CPU/内存/种子");
+                return false;
+            }
+            if (screenW < 100 || screenW > 4000 || screenH < 100 || screenH > 4000
+                    || cores < 1 || cores > 32 || dpr < 0.5 || dpr > 5
+                    || mem < 0.25 || mem > 64) {
+                toast(en() ? "Advanced values out of range (screen 100-4000, DPR 0.5-5, CPU 1-32, memory 0.25-64)" : "高级项数值超出合理范围（屏幕100-4000、DPR 0.5-5、CPU 1-32、内存0.25-64）");
+                return false;
+            }
+            double qRem, qUsed, qTotal, qThreshold;
+            long qReset;
+            try {
+                qRem = parseQuotaField(quotaRemInput);
+                qUsed = parseQuotaField(quotaUsedInput);
+                qTotal = parseQuotaField(quotaTotalInput);
+                qThreshold = parseQuotaField(quotaThresholdInput);
+                qReset = parseResetTime(quotaResetInput.getText().toString().trim());
+            } catch (Exception ex) {
+                toast((en() ? "Bad quota format: " : "额度字段格式不对：") + ex.getMessage());
+                return false;
+            }
+            e.name = nameInput.getText().toString().trim().isEmpty()
+                    ? e.name : nameInput.getText().toString().trim();
+            e.note = noteInput.getText().toString().trim();
+            e.platformTag = platformInput.getText().toString().trim();
+            e.homeUrl = homeInput.getText().toString().trim();
+            e.pinned = pinnedBox.isChecked();
+            if (qRem != e.quotaRemaining || qUsed != e.quotaUsed
+                    || qTotal != e.quotaTotal) {
+                e.quotaUpdatedAt = System.currentTimeMillis();
+            }
+            e.quotaRemaining = qRem;
+            e.quotaUsed = qUsed;
+            e.quotaTotal = qTotal;
+            e.quotaUnit = quotaUnitInput.getText().toString().trim();
+            e.quotaResetAt = qReset;
+            e.quotaNote = quotaNoteInput.getText().toString().trim();
+            e.quotaUrl = quotaUrlInput.getText().toString().trim();
+            e.quotaSelector = quotaSelectorInput.getText().toString().trim();
+            e.quotaRegex = quotaRegexInput.getText().toString().trim();
+            e.quotaThreshold = qThreshold;
+            // identity
+            e.timezone = tz;
+            e.language = lang;
+            String langs = langsInput.getText().toString().trim();
+            e.languages = langs.isEmpty() ? Env.languagesFor(lang) : langs;
+            e.brand = brandInput.getText().toString().trim();
+            e.model = modelInput.getText().toString().trim().isEmpty()
+                    ? e.model : modelInput.getText().toString().trim();
+            e.androidVersion = androidVerInput.getText().toString().trim();
+            e.chromeVersion = chromeVerInput.getText().toString().trim();
+            String ua = uaInput.getText().toString().trim();
+            // UA untouched but model/version changed -> rebuild to stay consistent.
+            e.userAgent = (ua.isEmpty() || ua.equals(originalUa))
+                    ? e.buildUserAgent() : ua;
+            e.screenWidth = screenW;
+            e.screenHeight = screenH;
+            e.dpr = dpr;
+            e.hardwareConcurrency = cores;
+            e.deviceMemory = mem;
+            e.webglVendor = webglVendorInput.getText().toString().trim();
+            e.webglRenderer = webglRendererInput.getText().toString().trim();
+            e.seed = seed;
+            // proxy
+            e.proxyType = typeValues[typeSpinner.getSelectedItemPosition()];
+            e.proxyHost = hostInput.getText().toString().trim();
+            try {
+                e.proxyPort = Integer.parseInt(portInput.getText().toString().trim());
+            } catch (NumberFormatException ex) {
+                e.proxyPort = 0;
+            }
+            e.proxyUser = userInput.getText().toString().trim();
+            e.proxyPass = passInput.getText().toString();
+            e.proxyLink = linkInput.getText().toString().trim();
+            e.touch();
+            store.save();
+            String w = Env.consistencyWarning(e.language, e.timezone);
+            toast(w == null ? t("saved") : (en() ? "Saved (note: language/timezone region mismatch)" : "已保存（注意语言/时区地区不一致）"));
+            destroyEnvView(e);
+            if (e == current) {
+                appliedProxyKey = null;
+                String restore = AccountLogic.sanitizeLastUrl(e);
+                switchToEnv(e, restore.isEmpty() ? SelfCheck.URL : restore,
+                        null, true);
+            } else updateChrome();
+                    return true;
+                }, t("test_parse"), () -> {
+            String link = linkInput.getText().toString().trim();
+            if (link.isEmpty()) { toast(en() ? "Paste a link first" : "请先粘贴链接"); return false; }
+            Env probe = new Env();
+            String desc = applyLinkToEnv(probe, link);
+            for (int i = 0; i < typeValues.length; i++) {
+                if (typeValues[i].equals(probe.proxyType)) typeSpinner.setSelection(i);
+            }
+            if (!probe.proxyHost.isEmpty()) hostInput.setText(probe.proxyHost);
+            if (probe.proxyPort > 0) portInput.setText(String.valueOf(probe.proxyPort));
+            userInput.setText(probe.proxyUser);
+            passInput.setText(probe.proxyPass);
+            testParse(probe, desc);
+                    return false;
+                }, t("cancel"));
     }
 
     private EditText numberField(String hint, String value) {
@@ -2808,18 +3298,19 @@ public class MainActivity extends Activity {
                 result = desc + "\n解析失败：" + ex.getMessage();
             }
             final String r = result;
-            runOnUiThread(() -> new AlertDialog.Builder(this)
-                    .setTitle("解析结果").setMessage(r)
-                    .setPositiveButton("好", null).show());
+            runOnUiThread(() -> infoSheet(
+                    en() ? "Parse result" : "解析结果", r));
         }).start();
     }
 
     private void confirmClearEnvData(Env e) {
-        new AlertDialog.Builder(this)
-                .setTitle("清除环境数据")
-                .setMessage("将删除环境「" + e.name + "」的全部 Cookie / LocalStorage / IndexedDB，"
-                        + "相当于退出所有登录。环境配置、指纹和书签保留。确定？")
-                .setPositiveButton("清除", (d, w) -> {
+        confirmSheet(t("confirm_clear_title"),
+                en() ? "Delete all cookies / local storage / IndexedDB of \u201c"
+                        + e.name + "\u201d, like logging out everywhere. "
+                        + "Settings, fingerprint and bookmarks are kept. Continue?"
+                        : "将删除环境「" + e.name + "」的全部 Cookie / LocalStorage / IndexedDB，"
+                        + "相当于退出所有登录。环境配置、指纹和书签保留。确定？",
+                t("clear"), true, () -> {
                     boolean wasCurrent = (e == current);
                     destroyEnvView(e);
                     deleteProfile(e);
@@ -2827,30 +3318,30 @@ public class MainActivity extends Activity {
                     e.lastUrl = "";
                     e.touch();
                     store.save();
-                    toast("已清除「" + e.name + "」的数据");
+                    toast(en() ? "Cleared data of \u201c" + e.name + "\u201d"
+                            : "已清除「" + e.name + "」的数据");
                     if (wasCurrent) switchToEnv(e, SelfCheck.URL);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                });
     }
 
     private void confirmDeleteEnv(Env e) {
-        new AlertDialog.Builder(this)
-                .setTitle("删除环境")
-                .setMessage("删除「" + e.name + "」及其全部登录数据？此操作不可恢复。")
-                .setPositiveButton("删除", (d, w) -> {
+        confirmSheet(t("confirm_delete_title"),
+                en() ? "Delete \u201c" + e.name + "\u201d and all its login data? "
+                        + "This cannot be undone."
+                        : "删除「" + e.name + "」及其全部登录数据？此操作不可恢复。",
+                t("delete"), true, () -> {
                     boolean wasCurrent = (e == current);
                     destroyEnvView(e);
                     deleteProfile(e);
                     store.envs.remove(e);
                     for (GroupChat g : store.groups) g.memberUuids.remove(e.uuid);
                     if (store.envs.isEmpty()) {
-                        Env fresh = Env.createRandom("环境 1");
+                        Env fresh = Env.createRandom(tf("account_n", 1));
                         alignToRealWebView(fresh);
                         store.envs.add(fresh);
                     }
                     store.save();
-                    toast("已删除");
+                    toast(t("deleted"));
                     if (wasCurrent) {
                         Env next = store.envs.get(0);
                         switchToEnv(next, AccountLogic.sanitizeLastUrl(next).isEmpty()
@@ -2858,9 +3349,7 @@ public class MainActivity extends Activity {
                     } else {
                         updateChrome();
                     }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                });
     }
 
     private void deleteProfile(Env e) {
@@ -2893,7 +3382,8 @@ public class MainActivity extends Activity {
             hCol.addView(text(current.name, 16, Color.WHITE, true));
             hCol.addView(text(current.platformTag + " · " + current.timezone
                     + " · " + proxyLabel(current) + " · "
-                    + SingBoxManager.FLAVOR + "版", 11, 0xFFD8DEFF, false));
+                    + tf("flavor_suffix", SingBoxManager.FLAVOR),
+                    11, 0xE6FFFFFF, false));
             hRow.addView(hCol);
             header.addView(hRow);
             LinearLayout q = quotaBarView(current, true);
@@ -2907,7 +3397,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 } else if (v instanceof TextView) {
-                    ((TextView) v).setTextColor(0xFFD8DEFF);
+                    ((TextView) v).setTextColor(0xE6FFFFFF);
                 }
             }
             LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
@@ -2918,79 +3408,91 @@ public class MainActivity extends Activity {
             header.addView(q);
         }
         List<MenuGroup> groups = new ArrayList<>();
-        groups.add(new MenuGroup("常用")
-                .add("layers", "账号列表", store.envs.size() + " 个账号 · 在线 "
-                        + poolViews.size() + "/" + pool.capacity(),
+        groups.add(new MenuGroup(t("menu_common"))
+                .add("layers", t("menu_account_list"),
+                        tf("menu_account_list_sub", store.envs.size(),
+                                poolViews.size(), pool.capacity()),
                         () -> showEnvManager())
-                .add("gauge", "额度看板", "各账号额度进度与重置时间",
+                .add("gauge", t("quota_board"), t("menu_quota_sub"),
                         () -> showQuotaBoard())
-                .add("chat", "群聊", "本地群组，广播填充到各账号",
+                .add("chat", t("groups"), t("menu_groups_sub"),
                         () -> showGroups())
-                .add("home", "打开账号首页",
+                .add("home", t("open_account_home"),
                         current == null ? "" : AccountLogic.effectiveHomeUrl(current),
                         () -> { if (current != null) openAccountHome(current); }));
-        groups.add(new MenuGroup("工具")
-                .add("shield", "指纹自查页", "核对 UA / 时区 / 语言 / Canvas",
+        groups.add(new MenuGroup(t("menu_tools"))
+                .add("shield", t("menu_selfcheck"), t("menu_selfcheck_sub"),
                         () -> loadUrl(SelfCheck.URL))
-                .add("bookmark", "添加当前页为书签", "保存到当前账号",
+                .add("bookmark", t("menu_add_bookmark"), t("menu_add_bookmark_sub"),
                         () -> addBookmark())
-                .add("bookmark", "书签列表", "当前账号的书签",
+                .add("bookmark", t("bookmarks"), t("menu_bookmarks_sub"),
                         () -> showBookmarks())
-                .add("gauge", "额度抓取诊断", "最近一次自动抓取的步骤日志",
+                .add("gauge", t("menu_quota_diag"), t("menu_quota_diag_sub"),
                         () -> showQuotaDiag())
-                .add("copy", "复制当前网址", webView == null ? "" : webView.getUrl(),
+                .add("copy", t("menu_copy_url"), webView == null ? "" : webView.getUrl(),
                         () -> {
                             if (webView != null) {
                                 copyToClipboard(webView.getUrl());
-                                toast("已复制");
+                                toast(t("copied"));
                             }
                         }));
-        groups.add(new MenuGroup("同步")
-                .add("export", "导出同步 · 全部账号", "含群组，密码加密",
+        groups.add(new MenuGroup(t("menu_sync"))
+                .addBadge("cloud", t("menu_cloud_sync"), cloudSyncMenuSubtitle(),
+                        cloudSyncAutoEnabled() ? t("sync_auto") : null,
+                        () -> showCloudSync())
+                .add("export", t("menu_export_all"), t("menu_export_all_sub"),
                         () -> showExportOptions(new ArrayList<>(store.envs)))
-                .add("export", "导出同步 · 当前账号", "只导出这一个账号",
+                .add("export", t("menu_export_one"), t("menu_export_one_sub"),
                         () -> showExportOptions(Collections.singletonList(current)))
-                .add("import", "导入同步", "从加密文件合并账号",
+                .add("import", t("menu_import"), t("menu_import_sub"),
                         () -> startImport()));
-        groups.add(new MenuGroup("设置")
-                .addBadge("sparkle", "界面模式", "网页全屏 + 悬浮球，或常驻工具栏",
-                        store.immersive ? "沉浸全屏" : "常驻工具栏", () -> {
+        groups.add(new MenuGroup(t("menu_settings"))
+                .addBadge("palette", t("menu_appearance"), t("menu_appearance_sub"),
+                        palette().name(uiLang), () -> showAppearance())
+                .addBadge("sparkle", t("menu_ui_mode"), t("menu_ui_mode_sub"),
+                        t(store.immersive ? "immersive" : "resident_toolbar"), () -> {
                             store.immersive = !store.immersive;
                             store.save();
                             applyImmersive();
-                            toast(store.immersive
-                                    ? "已切换沉浸全屏：点悬浮球打开工具面板"
-                                    : "已切换常驻工具栏");
+                            toast(en() ? (store.immersive
+                                            ? "Immersive fullscreen: tap the floating ball for tools"
+                                            : "Resident toolbars on")
+                                    : (store.immersive
+                                            ? "已切换沉浸全屏：点悬浮球打开工具面板"
+                                            : "已切换常驻工具栏"));
                         })
-                .addBadge("gauge", "自动获取额度", "Muse 登录后自动刷新额度看板",
-                        store.autoQuotaEnabled ? "已开启" : "已关闭", () -> {
+                .addBadge("gauge", t("menu_auto_quota"), t("menu_auto_quota_sub"),
+                        t(store.autoQuotaEnabled ? "enabled" : "disabled"), () -> {
                             store.autoQuotaEnabled = !store.autoQuotaEnabled;
                             store.save();
-                            toast(store.autoQuotaEnabled
-                                    ? "已开启：登录/刷新/切回账号时自动获取额度"
-                                    : "已关闭自动获取额度");
+                            toast(en() ? (store.autoQuotaEnabled
+                                            ? "On: quota auto-fetches on login/refresh/switch-back"
+                                            : "Auto quota fetch off")
+                                    : (store.autoQuotaEnabled
+                                            ? "已开启：登录/刷新/切回账号时自动获取额度"
+                                            : "已关闭自动获取额度"));
                             if (store.autoQuotaEnabled && current != null) {
                                 maybeAutoQuota(current, true);
                             }
                         })
-                .addBadge("layers", "保活数量", "同时在线账号数，16GB 运存推荐 3",
-                        pool.capacity() + " 个", () -> showKeepAliveSettings())
-                .addBadge("alert", "审批提醒", "只提醒不自动点，由你手动确认",
-                        store.approvalDetectEnabled ? "已开启" : "已关闭",
+                .addBadge("layers", t("menu_keepalive"), t("menu_keepalive_sub"),
+                        tf("n_accounts", pool.capacity()), () -> showKeepAliveSettings())
+                .addBadge("alert", t("menu_approval"), t("menu_approval_sub"),
+                        t(store.approvalDetectEnabled ? "enabled" : "disabled"),
                         () -> showApprovalSettings())
-                .add("settings", "存储占用", "应用数据与缓存大小",
+                .add("settings", t("menu_storage"), t("menu_storage_sub"),
                         () -> showStorage())
-                .add("user", "关于与局限说明", "千面 Persona v0.5.0",
+                .add("user", t("menu_about"), "千面 Persona v0.5.1",
                         () -> showAbout()));
-        groups.add(new MenuGroup("危险操作")
-                .addDanger("refresh", "一键清缓存", "释放缓存空间，登录态不受影响",
+        groups.add(new MenuGroup(t("menu_danger"))
+                .addDanger("refresh", t("menu_clear_cache"), t("menu_clear_cache_sub"),
                         () -> clearCache())
-                .addDanger("trash", "清当前账号数据", "退出登录，配置与指纹保留",
+                .addDanger("trash", t("menu_clear_data"), t("menu_clear_data_sub"),
                         () -> confirmClearEnvData(current))
-                .addDanger("sparkle", "当前账号换一套新指纹",
-                        "网站会看到新设备，可能触发验证",
+                .addDanger("sparkle", t("menu_new_fingerprint"),
+                        t("menu_new_fingerprint_sub"),
                         () -> confirmRegenerateIdentity()));
-        showMenuSheet("菜单", "千面 Persona", header, groups);
+        showMenuSheet(t("menu"), "千面 Persona", header, groups);
     }
 
     private void addBookmark() {
@@ -2999,36 +3501,59 @@ public class MainActivity extends Activity {
         current.bookmarks.add(new String[]{title, webView.getUrl()});
         current.touch();
         store.save();
-        toast("已添加书签到「" + current.name + "」");
+        toast(tf("bookmark_added", current.name));
     }
 
     private void showBookmarks() {
         if (current.bookmarks.isEmpty()) {
-            toast("当前环境还没有书签（菜单里可添加）");
+            toast(t("no_bookmarks"));
             return;
         }
-        List<String> labels = new ArrayList<>();
-        for (String[] b : current.bookmarks) labels.add(b[0] + "\n" + b[1]);
-        ListView list = new ListView(this);
-        list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels));
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("书签 · " + current.name)
-                .setView(list)
-                .setNegativeButton("关闭", null)
-                .create();
-        list.setOnItemClickListener((p, v, pos, id) -> {
-            dialog.dismiss();
-            loadUrl(current.bookmarks.get(pos)[1]);
-        });
-        list.setOnItemLongClickListener((p, v, pos, id) -> {
-            current.bookmarks.remove(pos);
-            current.touch();
-            store.save();
-            dialog.dismiss();
-            toast("已删除书签");
-            return true;
-        });
-        dialog.show();
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        final SheetForm[] form = new SheetForm[1];
+        for (String[] b : new ArrayList<>(current.bookmarks)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            row.setBackground(rippleBg(cTile(), cBorder(), 16));
+            row.addView(iconBadge("bookmark", cAccent()));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(dp(12), 0, dp(8), 0);
+            TextView title = text(b[0], 15, cText(), false);
+            title.setSingleLine(true);
+            col.addView(title);
+            TextView url = text(b[1], 11, cMuted(), false);
+            url.setSingleLine(true);
+            col.addView(url);
+            row.addView(col, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            TextView del = text("\u00d7", 20, 0xFFE5484D, true);
+            del.setPadding(dp(10), dp(4), dp(4), dp(4));
+            del.setOnClickListener(v -> {
+                current.bookmarks.remove(b);
+                current.touch();
+                store.save();
+                if (form[0] != null) form[0].dialog.dismiss();
+                toast(t("bookmark_deleted"));
+            });
+            row.addView(del);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, dp(4), 0, dp(4));
+            row.setLayoutParams(lp);
+            row.setOnClickListener(v -> {
+                if (form[0] != null) form[0].dialog.dismiss();
+                loadUrl(b[1]);
+            });
+            rows.addView(row);
+        }
+        form[0] = showFormSheet(tf("bookmarks_of", current.name), null,
+                rows, true, t("close"), cAccent(), () -> true,
+                null, null, null);
     }
 
     private void clearCache() {
@@ -3036,64 +3561,93 @@ public class MainActivity extends Activity {
         for (WebView wv : poolViews.values()) wv.clearCache(true);
         deleteRecursively(getCacheDir(), false);
         long freed = Math.max(0, before - dirSize(getCacheDir()));
-        toast("缓存已清理，释放约 " + formatSize(freed) + "（登录态不受影响）");
+        toast(tf("cache_cleared", formatSize(freed)));
     }
 
     private void showStorage() {
         long data = appDataSize();
         long cache = dirSize(getCacheDir());
-        new AlertDialog.Builder(this)
-                .setTitle("存储占用")
-                .setMessage("应用数据（含各环境登录态）约 " + formatSize(data)
+        String msg = en()
+                ? "App data (incl. login state) about " + formatSize(data)
+                        + "\nCache about " + formatSize(cache)
+                        + "\n\nFrugal by design: keep-alive pool of 3 WebViews "
+                        + "(adjustable 1-5), disk cache cleared when views are "
+                        + "destroyed, sing-box cache.db disabled. More environments "
+                        + "mean more login data — delete unused ones."
+                : "应用数据（含各环境登录态）约 " + formatSize(data)
                         + "\n缓存约 " + formatSize(cache)
                         + "\n\n本应用克制占用：保活池默认 3 个 WebView（菜单可调 1-5）、"
                         + "视图销毁时清磁盘缓存、"
                         + "sing-box 不启用 cache.db。环境越多登录态数据越多，"
-                        + "不用了的环境请在环境管理里删除。")
-                .setPositiveButton("一键清缓存", (d, w) -> clearCache())
-                .setNegativeButton("关闭", null)
-                .show();
+                        + "不用了的环境请在环境管理里删除。";
+        TextView body = text(msg, 14, cText(), false);
+        body.setLineSpacing(0, 1.25f);
+        body.setPadding(dp(4), dp(12), dp(4), dp(4));
+        showFormSheet(t("storage_title"), null, body, false,
+                t("clear_cache_now"), cAccent(),
+                () -> { clearCache(); return true; },
+                null, null, t("close"));
     }
 
     private void confirmRegenerateIdentity() {
-        new AlertDialog.Builder(this)
-                .setTitle("换一套新指纹")
-                .setMessage("当前环境将换成随机新机型/语言/时区/种子。登录数据保留，"
-                        + "但网站会看到一台「新设备」，可能触发重新验证。确定？")
-                .setPositiveButton("换新指纹", (d, w) -> {
+        confirmSheet(t("new_fingerprint_title"),
+                en() ? "This environment gets a random new model/language/"
+                        + "timezone/seed. Login data is kept, but sites will "
+                        + "see a \u201cnew device\u201d and may ask to verify again. Continue?"
+                        : "当前环境将换成随机新机型/语言/时区/种子。登录数据保留，"
+                        + "但网站会看到一台「新设备」，可能触发重新验证。确定？",
+                t("do_new_fingerprint"), false, () -> {
                     current.regenerateIdentity(new Random());
                     alignToRealWebView(current);
                     store.save();
                     destroyEnvView(current);
                     switchToEnv(current, SelfCheck.URL, null, true);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                });
     }
 
     private void showAbout() {
-        new AlertDialog.Builder(this)
-                .setTitle("关于与局限")
-                .setMessage("千面 Persona v0.5.0（2026-12-30 小修：额度自动获取加固+诊断，版本号不变 · Qianmian · " + SingBoxManager.FLAVOR + "版）\n千人千面：每个账号一张独立的脸。\n"
+        String msg = en()
+                ? "千面 Persona v0.5.1 (Qianmian · " + SingBoxManager.FLAVOR + " build)\n"
+                        + "A distinct face for every account.\n"
+                        + SingBoxManager.version() + "\n\n"
+                        + "· Unlimited accounts, each isolated in its own profile; "
+                        + "keep-alive pool of 3 online at once (adjustable 1-5).\n"
+                        + "· Proxy is global: same-egress accounts run in parallel, "
+                        + "different-egress background accounts pause — never mixed.\n"
+                        + "· Groups are local + broadcast-fill, never auto-send; Muse "
+                        + "quota auto-fetches after login (can be turned off).\n"
+                        + "· No account, no telemetry, no ads; sync via encrypted "
+                        + "export files or your own Cloudflare Worker (end-to-end "
+                        + "encrypted).\n"
+                        + "· Appearance: dark mode (system/light/dark), 4 themes, "
+                        + "Chinese/English UI.\n"
+                        + "· This is system WebView + JS-layer fingerprinting, not "
+                        + "kernel-level: Accept-Language, X-Requested-With, TLS "
+                        + "fingerprint and real GPU rendering cannot be changed.\n"
+                        + "· Each environment still needs its own clean proxy IP; "
+                        + "proxy failure never falls back to direct.\n"
+                        + "· WebRTC is disabled to prevent real-IP leaks."
+                : "千面 Persona v0.5.1（Qianmian · " + SingBoxManager.FLAVOR + "版）\n"
+                        + "千人千面：每个账号一张独立的脸。\n"
                         + SingBoxManager.version() + "\n\n"
                         + "· 不限账号，每账号独立 Profile 隔离；保活池默认 3 个同时在线（可调 1-5）。\n"
                         + "· 代理是全局的：同出口账号可真并行，不同出口的后台账号自动暂停，"
                         + "绝不串代理；切回前台自动恢复。\n"
                         + "· 群聊为本地群组+广播填充，不自动发送；Muse 额度登录后自动获取（菜单可关），Gemini/ChatGPT 手动录入。\n"
-                        + "· 无账号、无遥测、无广告；同步靠加密导出/导入文件。\n"
+                        + "· 无账号、无遥测、无广告；同步靠加密导出/导入文件，或自建 Cloudflare Worker 账号同步（端到端加密）。\n"
+                        + "· 外观：深浅模式（跟随系统/浅色/深色）、4 套主题、中英界面。\n"
                         + "· 这是系统 WebView + JS 层指纹伪装，不是内核级：改不掉 Accept-Language 请求头、"
                         + "X-Requested-With 包名头、TLS 指纹和真实 GPU 渲染，深检测仍可能识破。\n"
                         + "· 注册账号仍需每环境配独立干净的代理 IP；代理失败时不会自动直连。\n"
-                        + "· WebRTC 已禁用以防真实 IP 泄露。")
-                .setPositiveButton("好", null)
-                .show();
+                        + "· WebRTC 已禁用以防真实 IP 泄露。";
+        infoSheet(t("about_title"), msg);
     }
 
     // ------------------------------------------------------------ small helpers
     private LinearLayout vertical(View... views) {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(dp(16), dp(8), dp(16), dp(8));
+        l.setPadding(dp(2), dp(4), dp(2), dp(4));
         for (View v : views) l.addView(v);
         return l;
     }
@@ -3231,22 +3785,18 @@ public class MainActivity extends Activity {
         tv.setTextSize(12);
         tv.setTypeface(android.graphics.Typeface.MONOSPACE);
         tv.setTextColor(cText());
-        tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+        tv.setBackground(rounded(cTile(), cBorder(), 14));
+        tv.setPadding(dp(14), dp(12), dp(14), dp(12));
         tv.setTextIsSelectable(true);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(tv);
-        new AlertDialog.Builder(this)
-                .setTitle("额度抓取诊断")
-                .setView(scroll)
-                .setPositiveButton("复制日志", (d, w) -> {
+        showFormSheet(t("quota_diag_title"), null, tv, true,
+                t("copy_log"), cAccent(), () -> {
                     copyToClipboard(quotaDiagText());
-                    toast("诊断日志已复制");
-                })
-                .setNeutralButton("立即刷新额度", (d, w) -> {
+                    toast(t("diag_copied"));
+                    return true;
+                }, t("refresh_quota_now"), () -> {
                     if (current != null) manualQuotaRefresh(current);
-                })
-                .setNegativeButton("关闭", null)
-                .show();
+                    return true;
+                }, t("close"));
     }
 
     private void maybeAutoQuota(Env env, boolean force) {
@@ -3290,7 +3840,7 @@ public class MainActivity extends Activity {
             showQuotaEdit(env);
             return;
         }
-        toast("正在后台获取「" + env.name + "」额度…");
+        toast(en() ? "Fetching quota for \u201c" + env.name + "\u201d in background…" : "正在后台获取「" + env.name + "」额度…");
         maybeAutoQuota(env, true, "手动刷新");
     }
 
@@ -3546,8 +4096,11 @@ public class MainActivity extends Activity {
             quotaFetching.remove(env.uuid);
             if (success) {
                 quotaDiagLog("抓取成功，额度已更新看板");
-                if (manual) toast("额度已更新：「" + env.name + "」剩余 "
-                        + trimNum(env.quotaRemaining) + env.quotaUnit);
+                if (manual) toast(en() ? "Quota updated: \u201c" + env.name
+                                + "\u201d " + trimNum(env.quotaRemaining)
+                                + env.quotaUnit + " left"
+                        : "额度已更新：「" + env.name + "」剩余 "
+                                + trimNum(env.quotaRemaining) + env.quotaUnit);
             } else {
                 env.quotaFetchFailedAt = System.currentTimeMillis();
                 Integer f = quotaFailCount.get(env.uuid);
@@ -3557,8 +4110,10 @@ public class MainActivity extends Activity {
                 long delay = AccountLogic.quotaRetryDelayMs(fails);
                 quotaDiagLog("抓取失败：" + failReason + "（第" + fails
                         + "次，" + (delay / 1000) + "秒后可重试）");
-                if (manual) toast("额度获取失败：" + failReason
-                        + "（菜单→额度抓取诊断看详情）");
+                if (manual) toast(en() ? "Quota fetch failed: " + failReason
+                                + " (see Menu \u2192 Quota diagnostics)"
+                        : "额度获取失败：" + failReason
+                                + "（菜单→额度抓取诊断看详情）");
                 // short first retries so a slow panel/login still lands
                 if (fails <= 2 && store.autoQuotaEnabled) {
                     final Env fe = env;
@@ -3617,38 +4172,14 @@ public class MainActivity extends Activity {
     private void showQuotaBoard() {
         int low = 0;
         for (Env e : store.envs) if (AccountLogic.quotaLow(e)) low++;
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(cBg());
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.VERTICAL);
-        header.setBackground(brandGradient(20));
-        header.setPadding(dp(18), dp(16), dp(18), dp(16));
-        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        hLp.setMargins(dp(16), dp(14), dp(16), dp(6));
-        header.setLayoutParams(hLp);
-        header.addView(text("额度看板", 20, Color.WHITE, true));
-        header.addView(text(store.envs.size() + " 个账号 · 在线 "
-                + poolViews.size() + " 个"
-                + (low > 0 ? " · " + low + " 个额度将耗尽" : "")
-                + "\nMuse 登录后自动获取，刷新/切回账号自动更新；"
-                + "点卡片可手动校准。", 12, 0xFFD8DEFF, false));
-        layout.addView(header);
-        ScrollView scroll = new ScrollView(this);
         LinearLayout cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.VERTICAL);
-        cards.setPadding(0, dp(4), 0, dp(16));
+        cards.setPadding(0, dp(6), 0, dp(6));
         List<Env> sorted = AccountLogic.filterAndSort(
                 store.envs, "", "全部", AccountLogic.SORT_RECENT);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("额度看板")
-                .setView(layout)
-                .setNegativeButton("关闭", null)
-                .create();
+        final SheetForm[] form = new SheetForm[1];
         if (sorted.isEmpty()) {
-            TextView empty = text("还没有账号，先新建账号再录额度。",
+            TextView empty = text(t("quota_board_empty"),
                     14, cMuted(), false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(32), dp(48), dp(32), dp(48));
@@ -3665,7 +4196,7 @@ public class MainActivity extends Activity {
             col.setPadding(dp(12), 0, 0, 0);
             col.addView(text(e.name, 16, cText(), true));
             col.addView(text(e.platformTag == null || e.platformTag.isEmpty()
-                    ? "自定义平台" : e.platformTag, 11, cMuted(), false));
+                    ? t("custom_platform") : e.platformTag, 11, cMuted(), false));
             row.addView(col, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             if (e.platformTag != null && !e.platformTag.isEmpty()) {
@@ -3680,47 +4211,51 @@ public class MainActivity extends Activity {
             qLp.setMargins(0, dp(12), 0, 0);
             qBox.setLayoutParams(qLp);
             card.addView(qBox);
+            LinearLayout.LayoutParams cardLp =
+                    (LinearLayout.LayoutParams) card.getLayoutParams();
+            if (cardLp != null) cardLp.setMargins(0, dp(5), 0, dp(5));
             card.setOnClickListener(v -> {
-                dialog.dismiss();
+                if (form[0] != null) form[0].dialog.dismiss();
                 showQuotaEdit(e);
             });
             cards.addView(card);
         }
-        scroll.addView(cards);
-        layout.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        dialog.show();
+        form[0] = showFormSheet(t("quota_board"),
+                tf("quota_board_sub", store.envs.size(), poolViews.size())
+                        + (low > 0 ? tf("quota_board_low", low) : "")
+                        + t("quota_board_hint"),
+                cards, true, t("close"), cAccent(), () -> true,
+                null, null, null);
     }
 
     private void showQuotaEdit(Env e) {
-        EditText rem = decimalField("剩余（空=未录入）",
+        EditText rem = decimalField(en() ? "Remaining (empty = unset)" : "剩余（空=未录入）",
                 e.quotaRemaining < 0 ? "" : trimNum(e.quotaRemaining));
-        EditText used = decimalField("已用（空=未录入）",
+        EditText used = decimalField(en() ? "Used (empty = unset)" : "已用（空=未录入）",
                 e.quotaUsed < 0 ? "" : trimNum(e.quotaUsed));
-        EditText total = decimalField("总额（空=未录入）",
+        EditText total = decimalField(en() ? "Total (empty = unset)" : "总额（空=未录入）",
                 e.quotaTotal < 0 ? "" : trimNum(e.quotaTotal));
-        EditText unit = textField("单位（% / tokens / 次）", e.quotaUnit);
-        EditText reset = textField("重置时间 yyyy-MM-dd HH:mm（可空）",
+        EditText unit = textField(en() ? "Unit (% / tokens / times)" : "单位（% / tokens / 次）", e.quotaUnit);
+        EditText reset = textField(en() ? "Reset time yyyy-MM-dd HH:mm (optional)" : "重置时间 yyyy-MM-dd HH:mm（可空）",
                 e.quotaResetAt > 0 ? new java.text.SimpleDateFormat(
                         "yyyy-MM-dd HH:mm", java.util.Locale.ROOT)
                         .format(new java.util.Date(e.quotaResetAt)) : "");
-        EditText note = textField("备注", e.quotaNote);
+        EditText note = textField(en() ? "Note" : "备注", e.quotaNote);
         String presetQuotaUrl = (e.quotaUrl == null
                 || e.quotaUrl.trim().isEmpty()
                 || AccountLogic.isPresetQuotaUrl(e.quotaUrl))
                 ? AccountLogic.quotaUrlForPlatform(e.platformTag) : e.quotaUrl;
-        EditText url = textField("额度页 URL（抓取用）", presetQuotaUrl);
-        EditText selector = textField("提取选择器 CSS（可空）", e.quotaSelector);
-        EditText regex = textField("提取正则 组1=数字（可空）", e.quotaRegex);
+        EditText url = textField(en() ? "Quota page URL (for fetching)" : "额度页 URL（抓取用）", presetQuotaUrl);
+        EditText selector = textField(en() ? "Extraction CSS selector (optional)" : "提取选择器 CSS（可空）", e.quotaSelector);
+        EditText regex = textField(en() ? "Extraction regex, group 1 = number (optional)" : "提取正则 组1=数字（可空）", e.quotaRegex);
         Spinner regexTemplate = new Spinner(this);
         String[] templateLabels =
                 new String[AccountLogic.QUOTA_REGEX_TEMPLATES.length + 1];
-        templateLabels[0] = "正则模板示例（点选填入，可改；未在真实平台验证）";
+        templateLabels[0] = en() ? "Regex templates (tap to fill, editable; unverified)" : "正则模板示例（点选填入，可改；未在真实平台验证）";
         for (int i = 0; i < AccountLogic.QUOTA_REGEX_TEMPLATES.length; i++) {
             templateLabels[i + 1] = AccountLogic.QUOTA_REGEX_TEMPLATES[i][0];
         }
-        regexTemplate.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_dropdown_item, templateLabels));
+        regexTemplate.setAdapter(themedAdapter(templateLabels));
         regexTemplate.setOnItemSelectedListener(
                 new AdapterView.OnItemSelectedListener() {
             private boolean first = true;
@@ -3734,100 +4269,102 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
-        Button openQuotaPage = btn("打开额度页核对（用本账号）", null);
-        Button fetchCurrentPage = btn("从当前页面抓取（先打开使用情况面板）", null);
+        Button openQuotaPage = ghostBtn(en() ? "Open quota page to verify (this account)" : "打开额度页核对（用本账号）", null);
+        Button fetchCurrentPage = ghostBtn(en() ? "Fetch from current page (open usage panel first)" : "从当前页面抓取（先打开使用情况面板）", null);
         fetchCurrentPage.setTextColor(Color.WHITE);
         fetchCurrentPage.setTypeface(Typeface.DEFAULT_BOLD);
         fetchCurrentPage.setBackground(rippleBg(cAccent(), 0, 999));
-        EditText threshold = decimalField("低额度提醒阈值（空=不提醒）",
+        EditText threshold = decimalField(en() ? "Low-quota threshold (empty = off)" : "低额度提醒阈值（空=不提醒）",
                 e.quotaThreshold < 0 ? "" : trimNum(e.quotaThreshold));
-        TextView tip = new TextView(this);
-        tip.setText(AccountLogic.quotaPageHint(e.platformTag)
+        TextView tip = tipText("");
+        tip.setText((en() ? "Muse quota auto-fetches after login and updates "
+                        + "the board on refresh/switch-back (menu can turn it off). "
+                        + "Or open the usage panel and tap fetch-from-current-page. "
+                        + "Templates are examples only, unverified on real platforms. "
+                        + "Quota numbers are never prefilled."
+                        : AccountLogic.quotaPageHint(e.platformTag))
                 + "\nMuse 账号登录后会自动获取额度并更新看板，"
                 + "每次刷新/切回账号自动刷新（菜单可关）。"
                 + "也可打开使用情况面板后点「从当前页面抓取」手动校准。"
                 + "或填 URL 后「打开额度页核对」看清数字"
                 + "写法，再选正则模板"
                 + "或自己改；模板只是示例，未在真实平台验证。"
-                + "额度数字不预填，没录入就显示「未录入」。");
-        tip.setTextSize(12);
+                + (en() ? "" : "额度数字不预填，没录入就显示「未录入」。"));
         LinearLayout layout = vertical(tip,
-                label("剩余"), rem,
-                label("已用"), used,
-                label("总额"), total,
-                label("单位"), unit,
-                label("重置时间"), reset,
-                label("备注"), note,
-                label("—— 自动提取 ——"),
-                label("额度页 URL"),
+                label(en() ? "Remaining" : "剩余"), rem,
+                label(en() ? "Used" : "已用"), used,
+                label(en() ? "Total" : "总额"), total,
+                label(en() ? "Unit" : "单位"), unit,
+                label(en() ? "Reset time" : "重置时间"), reset,
+                label(en() ? "Note" : "备注"), note,
+                label(en() ? "—— Auto-extraction ——" : "—— 自动提取 ——"),
+                label(en() ? "Quota page URL" : "额度页 URL"),
                 url, openQuotaPage, fetchCurrentPage,
-                label("提取选择器 CSS"), selector,
-                label("正则模板"), regexTemplate,
-                label("提取正则"), regex,
-                label("低额度提醒阈值"), threshold);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(layout);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("额度 · " + e.name)
-                .setView(scroll)
-                .setPositiveButton("保存", null)
-                .setNeutralButton("保存并抓取", null)
-                .setNegativeButton("取消", null)
-                .create();
-        dialog.setOnShowListener(d -> {
-            Runnable save = () -> {
-                try {
-                    e.quotaRemaining = parseQuotaField(rem);
-                    e.quotaUsed = parseQuotaField(used);
-                    e.quotaTotal = parseQuotaField(total);
-                    e.quotaThreshold = parseQuotaField(threshold);
-                    e.quotaResetAt = parseResetTime(reset.getText().toString().trim());
-                } catch (Exception ex) {
-                    toast("额度格式不对：" + ex.getMessage());
-                    return;
-                }
-                e.quotaUnit = unit.getText().toString().trim();
-                e.quotaNote = note.getText().toString().trim();
-                e.quotaUrl = url.getText().toString().trim();
-                e.quotaSelector = selector.getText().toString().trim();
-                e.quotaRegex = regex.getText().toString().trim();
-                e.quotaUpdatedAt = System.currentTimeMillis();
-                e.touch();
-                store.save();
-                dialog.dismiss();
-                toast("额度已保存");
-            };
-            openQuotaPage.setOnClickListener(v -> {
-                String target = url.getText().toString().trim();
-                if (target.isEmpty()) {
-                    toast(AccountLogic.quotaPageHint(e.platformTag));
-                    return;
-                }
-                save.run();
-                if (!dialog.isShowing()) {
-                    toast("正在用「" + e.name + "」打开额度页，"
-                            + "看清额度数字的写法再回来配规则");
-                    switchToEnv(e, target, null, true);
-                }
-            });
-            fetchCurrentPage.setOnClickListener(v -> {
-                if (current != e || poolViews.get(e.uuid) == null) {
-                    toast("先切到「" + e.name + "」账号，打开设置→通用→"
-                            + "使用情况面板，再回来抓取");
-                    return;
-                }
-                save.run();
-                if (!dialog.isShowing()) extractQuotaNow(e);
-            });
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                    .setOnClickListener(v -> save.run());
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                    .setOnClickListener(v -> {
-                        save.run();
-                        if (!dialog.isShowing()) fetchQuota(e);
-                    });
+                label(en() ? "Extraction CSS selector" : "提取选择器 CSS"), selector,
+                label(en() ? "Regex template" : "正则模板"), styledSpinner(regexTemplate),
+                label(en() ? "Extraction regex" : "提取正则"), regex,
+                label(en() ? "Low-quota alert threshold" : "低额度提醒阈值"), threshold);
+        final SheetForm[] form = new SheetForm[1];
+        SheetAction save = () -> {
+            try {
+                e.quotaRemaining = parseQuotaField(rem);
+                e.quotaUsed = parseQuotaField(used);
+                e.quotaTotal = parseQuotaField(total);
+                e.quotaThreshold = parseQuotaField(threshold);
+                e.quotaResetAt = parseResetTime(reset.getText().toString().trim());
+            } catch (Exception ex) {
+                toast((en() ? "Bad quota format: " : "额度格式不对：")
+                        + ex.getMessage());
+                return false;
+            }
+            e.quotaUnit = unit.getText().toString().trim();
+            e.quotaNote = note.getText().toString().trim();
+            e.quotaUrl = url.getText().toString().trim();
+            e.quotaSelector = selector.getText().toString().trim();
+            e.quotaRegex = regex.getText().toString().trim();
+            e.quotaUpdatedAt = System.currentTimeMillis();
+            e.touch();
+            store.save();
+            toast(t("quota_saved"));
+            return true;
+        };
+        openQuotaPage.setOnClickListener(v -> {
+            String target = url.getText().toString().trim();
+            if (target.isEmpty()) {
+                toast(AccountLogic.quotaPageHint(e.platformTag));
+                return;
+            }
+            if (save.run()) {
+                if (form[0] != null) form[0].dialog.dismiss();
+                toast(en() ? "Opening quota page with \u201c" + e.name
+                                + "\u201d — check the number format, then come back"
+                        : "正在用「" + e.name + "」打开额度页，"
+                                + "看清额度数字的写法再回来配规则");
+                switchToEnv(e, target, null, true);
+            }
         });
-        dialog.show();
+        fetchCurrentPage.setOnClickListener(v -> {
+            if (current != e || poolViews.get(e.uuid) == null) {
+                toast(en() ? "Switch to \u201c" + e.name + "\u201d first, open "
+                                + "Settings \u2192 General \u2192 Usage, then fetch"
+                        : "先切到「" + e.name + "」账号，打开设置→通用→"
+                                + "使用情况面板，再回来抓取");
+                return;
+            }
+            if (save.run()) {
+                if (form[0] != null) form[0].dialog.dismiss();
+                extractQuotaNow(e);
+            }
+        });
+        form[0] = showFormSheet(tf("quota_of", e.name),
+                e.platformTag == null || e.platformTag.isEmpty()
+                        ? t("custom_platform") : e.platformTag,
+                layout, true, t("save"), cAccent(), save,
+                t("save_and_fetch"), () -> {
+                    if (!save.run()) return false;
+                    fetchQuota(e);
+                    return true;
+                }, t("cancel"));
     }
 
     /** Open the account's configured quota page and extract on load. */
@@ -3837,7 +4374,7 @@ public class MainActivity extends Activity {
             return;
         }
         pendingQuotaUuid = e.uuid;
-        toast("正在用「" + e.name + "」打开额度页抓取…");
+        toast(en() ? "Opening quota page with \u201c" + e.name + "\u201d…" : "正在用「" + e.name + "」打开额度页抓取…");
         switchToEnv(e, e.quotaUrl.trim(), null, true);
     }
 
@@ -3904,13 +4441,17 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ keep-alive settings
     private void showKeepAliveSettings() {
-        MenuGroup g = new MenuGroup("同时在线账号数");
+        MenuGroup g = new MenuGroup(t("keepalive_group"));
         for (int i = 1; i <= 5; i++) {
             final int cap = i;
-            String sub = i == 1 ? "单活动，最省内存"
-                    : i == 3 ? "推荐 · 16GB 运存" : "每号约 50–150MB 内存";
-            g.addBadge("layers", cap + " 个", sub,
-                    cap == pool.capacity() ? "当前" : null, () -> {
+            String sub = en()
+                    ? (i == 1 ? "Single active, least memory"
+                            : i == 3 ? "Recommended · 16GB RAM"
+                            : "About 50-150MB per account")
+                    : (i == 1 ? "单活动，最省内存"
+                            : i == 3 ? "推荐 · 16GB 运存" : "每号约 50–150MB 内存");
+            g.addBadge("layers", tf("n_accounts", cap), sub,
+                    cap == pool.capacity() ? t("current") : null, () -> {
                         store.keepAliveCount = cap;
                         for (String evicted : pool.setCapacity(cap)) {
                             Env ev = store.byUuid(evicted);
@@ -3918,124 +4459,140 @@ public class MainActivity extends Activity {
                         }
                         store.save();
                         updateChrome();
-                        toast("保活数量已设为 " + cap);
+                        toast(en() ? "Keep-alive set to " + cap : "保活数量已设为 " + cap);
                     });
         }
         List<MenuGroup> groups = new ArrayList<>();
         groups.add(g);
-        showMenuSheet("保活数量",
-                "代理是全局的：同出口真并行，不同出口后台自动暂停，绝不串代理",
+        showMenuSheet(t("keepalive_title"), t("keepalive_sub"),
                 null, groups);
     }
 
     // ------------------------------------------------------------ groups / broadcast
     private void showGroups() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(cBg());
-        ScrollView scroll = new ScrollView(this);
         LinearLayout cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.VERTICAL);
-        cards.setPadding(0, dp(8), 0, dp(16));
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("群聊（本地群组，可跨平台）")
-                .setView(layout)
-                .setPositiveButton("＋ 建群", (d, w) -> promptNewGroup())
-                .setNegativeButton("关闭", null)
-                .create();
+        cards.setPadding(0, dp(6), 0, dp(6));
+        final SheetForm[] form = new SheetForm[1];
         if (store.groups.isEmpty()) {
-            TextView empty = text("还没有群组\n点「＋ 建群」拉几个账号进来，"
-                    + "消息可广播填充到各账号输入框。", 14, cMuted(), false);
+            TextView empty = text(t("groups_empty"), 14, cMuted(), false);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(32), dp(48), dp(32), dp(48));
             cards.addView(empty);
         }
         for (GroupChat g : store.groups) {
             LinearLayout card = cardLayout();
+            LinearLayout.LayoutParams cardLp =
+                    (LinearLayout.LayoutParams) card.getLayoutParams();
+            if (cardLp != null) cardLp.setMargins(0, dp(5), 0, dp(5));
             card.addView(text(g.name, 17, cText(), true));
-            TextView meta = text(g.memberUuids.size() + " 个账号 · "
-                    + g.messages.size() + " 条本地消息", 12, cMuted(), false);
+            TextView meta = text(tf("group_meta", g.memberUuids.size(),
+                    g.messages.size()), 12, cMuted(), false);
             meta.setPadding(0, dp(4), 0, 0);
             card.addView(meta);
             card.setOnClickListener(v -> {
-                dialog.dismiss();
+                if (form[0] != null) form[0].dialog.dismiss();
                 showGroup(g);
             });
             card.setOnLongClickListener(v -> {
-                dialog.dismiss();
+                if (form[0] != null) form[0].dialog.dismiss();
                 List<MenuGroup> gs = new ArrayList<>();
-                gs.add(new MenuGroup("群组操作")
-                        .add("user", "编辑成员", g.memberUuids.size() + " 个账号",
+                gs.add(new MenuGroup(t("group_actions"))
+                        .add("user", t("edit_members"),
+                                tf("n_accounts", g.memberUuids.size()),
                                 () -> promptEditGroupMembers(g))
-                        .add("export", "导出消息历史", g.messages.size() + " 条本地消息",
+                        .add("export", t("export_history"),
+                                tf("group_meta", 0, g.messages.size())
+                                        .replaceFirst("^\\d+[^·]*· ", ""),
                                 () -> shareText(g.exportHistoryText(),
-                                        g.name + " 历史")));
-                gs.add(new MenuGroup("危险操作")
-                        .addDanger("trash", "删除群组", "账号不受影响", () -> {
+                                        g.name + (en() ? " history" : " 历史"))));
+                gs.add(new MenuGroup(t("menu_danger"))
+                        .addDanger("trash", t("delete_group"),
+                                t("delete_group_sub"), () -> {
                             store.groups.remove(g);
                             store.save();
-                            toast("已删除群组（账号不受影响）");
+                            toast(t("group_deleted"));
                             showGroups();
                         }));
-                showMenuSheet(g.name, "本地群组", null, gs);
+                showMenuSheet(g.name, t("local_group"), null, gs);
                 return true;
             });
             cards.addView(card);
         }
-        scroll.addView(cards);
-        layout.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        dialog.show();
+        form[0] = showFormSheet(t("groups_title"), null, cards, true,
+                t("new_group"), cAccent(),
+                () -> { promptNewGroup(); return true; },
+                null, null, t("close"));
     }
 
     private void promptNewGroup() {
-        EditText name = new EditText(this);
-        name.setHint("群组名称，如 Muse 三号群");
-        new AlertDialog.Builder(this)
-                .setTitle("新建本地群组")
-                .setView(vertical(name))
-                .setPositiveButton("下一步选成员", (d, w) -> {
+        EditText name = textField(t("group_name_hint"), "");
+        LinearLayout layout = vertical(label(t("name")), name);
+        showFormSheet(t("new_group_title"), t("local_group"), layout, false,
+                t("next_pick_members"), cAccent(), () -> {
                     GroupChat g = GroupChat.create(name.getText().toString());
                     store.groups.add(g);
                     store.save();
                     promptEditGroupMembers(g);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    return true;
+                }, null, null, t("cancel"));
     }
 
     private void promptEditGroupMembers(GroupChat g) {
-        String[] labels = new String[store.envs.size()];
-        boolean[] checked = new boolean[store.envs.size()];
-        for (int i = 0; i < store.envs.size(); i++) {
-            Env e = store.envs.get(i);
-            labels[i] = e.name + (e.platformTag.isEmpty()
-                    ? "" : " [" + e.platformTag + "]");
-            checked[i] = g.memberUuids.contains(e.uuid);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        List<CheckBox> boxes = new ArrayList<>();
+        for (Env e : store.envs) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(8), dp(12), dp(8));
+            row.setBackground(rippleBg(cTile(), cBorder(), 16));
+            row.addView(avatarView(e, 36));
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(dp(12), 0, dp(8), 0);
+            col.addView(text(e.name, 15, cText(), false));
+            col.addView(text(e.platformTag == null || e.platformTag.isEmpty()
+                    ? t("custom_platform") : e.platformTag, 11, cMuted(), false));
+            row.addView(col, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            CheckBox box = styledCheck(new CheckBox(this));
+            box.setChecked(g.memberUuids.contains(e.uuid));
+            boxes.add(box);
+            row.addView(box);
+            row.setOnClickListener(v -> box.setChecked(!box.isChecked()));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, dp(4), 0, dp(4));
+            row.setLayoutParams(lp);
+            rows.addView(row);
         }
-        new AlertDialog.Builder(this)
-                .setTitle("选择成员 · " + g.name + "（可跨平台）")
-                .setMultiChoiceItems(labels, checked,
-                        (d, which, isChecked) -> checked[which] = isChecked)
-                .setPositiveButton("保存", (d, w) -> {
+        showFormSheet(tf("pick_members", g.name), null, rows, true,
+                t("save"), cAccent(), () -> {
                     g.memberUuids.clear();
                     for (int i = 0; i < store.envs.size(); i++) {
-                        if (checked[i]) g.memberUuids.add(store.envs.get(i).uuid);
+                        if (boxes.get(i).isChecked()) {
+                            g.memberUuids.add(store.envs.get(i).uuid);
+                        }
                     }
                     g.touch();
                     store.save();
-                    toast("群组「" + g.name + "」共 " + g.memberUuids.size() + " 个成员");
+                    toast(en() ? "Group \u201c" + g.name + "\u201d: "
+                                    + g.memberUuids.size() + " members"
+                            : "群组「" + g.name + "」共 "
+                                    + g.memberUuids.size() + " 个成员");
                     showGroup(g);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    return true;
+                }, null, null, t("cancel"));
     }
 
     private void showGroup(GroupChat g) {
         TextView history = new TextView(this);
         history.setTextSize(13);
         StringBuilder sb = new StringBuilder();
-        sb.append("成员：");
+        sb.append(en() ? "Members: " : "成员：");
         boolean first = true;
         for (String uuid : g.memberUuids) {
             Env e = store.byUuid(uuid);
@@ -4045,8 +4602,11 @@ public class MainActivity extends Activity {
             if (!e.platformTag.isEmpty()) sb.append('[').append(e.platformTag).append(']');
             first = false;
         }
-        sb.append("\n本地群组：消息只存本机；广播会把文本依次填入各账号"
-                + "聊天输入框，不自动发送，你逐个确认发送。\n\n");
+        sb.append(en() ? "\nLocal group: messages stay on this device; "
+                        + "broadcast fills each account's chat input in turn, "
+                        + "never auto-sends.\n\n"
+                        : "\n本地群组：消息只存本机；广播会把文本依次填入各账号"
+                        + "聊天输入框，不自动发送，你逐个确认发送。\n\n");
         java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
                 "MM-dd HH:mm", java.util.Locale.ROOT);
         int from = Math.max(0, g.messages.size() - 100);
@@ -4055,45 +4615,51 @@ public class MainActivity extends Activity {
             sb.append('[').append(fmt.format(new java.util.Date(m.ts))).append("] ")
                     .append(m.sender).append("：").append(m.text).append('\n');
         }
-        if (g.messages.isEmpty()) sb.append("（暂无消息）");
+        if (g.messages.isEmpty()) sb.append(en() ? "(no messages yet)" : "（暂无消息）");
         history.setText(sb.toString());
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(history);
-        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
-        EditText input = new EditText(this);
-        input.setHint("输入消息（发到本地群 / 广播填充到各账号）");
+        history.setTextColor(cText());
+        history.setBackground(rounded(cTile(), cBorder(), 14));
+        history.setPadding(dp(14), dp(12), dp(14), dp(12));
+        history.setTextIsSelectable(true);
+        EditText input = multiField(en()
+                ? "Message (to group / broadcast-fill to accounts)"
+                : "输入消息（发到本地群 / 广播填充到各账号）", "", 2, 4);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        layout.addView(history);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        inputLp.setMargins(0, dp(10), 0, 0);
+        input.setLayoutParams(inputLp);
         layout.addView(input);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(g.name)
-                .setView(layout)
-                .setPositiveButton("发到本地群", null)
-                .setNeutralButton("广播到账号", null)
-                .setNegativeButton("关闭", null)
-                .create();
-        dialog.setOnShowListener(d -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                String text = input.getText().toString().trim();
-                if (text.isEmpty()) { toast("先输入消息"); return; }
-                g.addMessage("我", text);
-                store.save();
-                dialog.dismiss();
-                showGroup(g);
-            });
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                String text = input.getText().toString().trim();
-                if (text.isEmpty()) { toast("先输入要广播的消息"); return; }
-                if (g.memberUuids.isEmpty()) { toast("群里还没有成员"); return; }
-                g.addMessage("我（广播）", text);
-                store.save();
-                dialog.dismiss();
-                startBroadcast(g, text);
-            });
-        });
-        dialog.show();
+        showFormSheet(g.name, t("local_group"), layout, true,
+                t("send_to_group"), cAccent(), () -> {
+                    String text = input.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        toast(en() ? "Type a message first" : "先输入消息");
+                        return false;
+                    }
+                    g.addMessage(en() ? "Me" : "我", text);
+                    store.save();
+                    showGroup(g);
+                    return true;
+                }, t("broadcast_to_accounts"), () -> {
+                    String text = input.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        toast(en() ? "Type a message to broadcast first"
+                                : "先输入要广播的消息");
+                        return false;
+                    }
+                    if (g.memberUuids.isEmpty()) {
+                        toast(en() ? "Group has no members yet" : "群里还没有成员");
+                        return false;
+                    }
+                    g.addMessage(en() ? "Me (broadcast)" : "我（广播）", text);
+                    store.save();
+                    startBroadcast(g, text);
+                    return true;
+                }, t("close"));
     }
 
     /**
@@ -4111,8 +4677,10 @@ public class MainActivity extends Activity {
         broadcastIdx = 0;
         broadcastBtn.setVisibility(View.VISIBLE);
         broadcastBtn.setText("广播▶");
-        toast("广播开始：共 " + broadcastQueue.size()
-                + " 个账号，逐个填入，你确认后手动发送，再点「广播▶」下一个");
+        toast(en() ? "Broadcast started: " + broadcastQueue.size()
+                        + " accounts; review and send manually, then tap Broadcast for the next"
+                : "广播开始：共 " + broadcastQueue.size()
+                        + " 个账号，逐个填入，你确认后手动发送，再点「广播▶」下一个");
         broadcastStep();
     }
 
@@ -4121,7 +4689,7 @@ public class MainActivity extends Activity {
         broadcastIdx++;
         if (broadcastIdx >= broadcastQueue.size()) {
             endBroadcast();
-            toast("广播完成");
+            toast(en() ? "Broadcast done" : "广播完成");
             return;
         }
         broadcastStep();
@@ -4142,11 +4710,15 @@ public class MainActivity extends Activity {
                         AccountLogic.broadcastFillScript(broadcastText), value -> {
                             String r = decodeJsString(value);
                             if (r.startsWith("filled")) {
-                                toast("已填入「" + e.name + "」输入框，"
-                                        + "请检查并手动发送，然后点「广播▶」");
+                                toast(en() ? "Filled \u201c" + e.name
+                                                + "\u201d input; review, send manually, then tap Broadcast"
+                                        : "已填入「" + e.name + "」输入框，"
+                                                + "请检查并手动发送，然后点「广播▶」");
                             } else {
-                                toast("「" + e.name + "」没找到聊天输入框"
-                                        + "（先登录并打开聊天页），点「广播▶」跳过");
+                                toast(en() ? "No chat input found in \u201c"
+                                                + e.name + "\u201d (log in and open chat first); tap Broadcast to skip"
+                                        : "「" + e.name + "」没找到聊天输入框"
+                                                + "（先登录并打开聊天页），点「广播▶」跳过");
                             }
                         });
             }, 800);
@@ -4177,7 +4749,7 @@ public class MainActivity extends Activity {
             startActivity(Intent.createChooser(intent, title));
         } catch (Exception e) {
             copyToClipboard(text);
-            toast("已复制到剪贴板");
+            toast(en() ? "Copied to clipboard" : "已复制到剪贴板");
         }
     }
 
@@ -4206,9 +4778,12 @@ public class MainActivity extends Activity {
                     e.approvalPendingAt = System.currentTimeMillis();
                     e.approvalPendingText = r.substring("approval:".length());
                     store.save();
-                    toast("⚠「" + e.name + "」出现疑似审批卡（"
-                            + e.approvalPendingText
-                            + "），点顶部「⚠待审批」跳过去手动处理");
+                    toast(en() ? "⚠ Suspected approval card in \u201c"
+                                    + e.name + "\u201d (" + e.approvalPendingText
+                                    + "); tap the approval button to handle it manually"
+                            : "⚠「" + e.name + "」出现疑似审批卡（"
+                                    + e.approvalPendingText
+                                    + "），点顶部「⚠待审批」跳过去手动处理");
                 } else if (!found && e.approvalPendingAt > 0
                         && e == current) {
                     // Only clear from the foreground account's live page:
@@ -4227,7 +4802,7 @@ public class MainActivity extends Activity {
         int count = 0;
         for (Env e : store.envs) if (e.approvalPendingAt > 0) count++;
         approvalBtn.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
-        approvalBtn.setText(count > 1 ? "待审批×" + count : "待审批");
+        approvalBtn.setText(count > 1 ? t("approval_btn") + "×" + count : t("approval_btn"));
         if (floatBadge != null) {
             floatBadge.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
             floatBadge.setText(count > 9 ? "9+" : String.valueOf(count));
@@ -4245,27 +4820,33 @@ public class MainActivity extends Activity {
             }
         }
         if (target == null) { refreshApprovalBanner(); return; }
-        toast("已跳到「" + target.name + "」，请手动点审批卡上的允许/批准");
+        toast(en() ? "Jumped to \u201c" + target.name + "\u201d — tap Allow/Approve on the card yourself" : "已跳到「" + target.name + "」，请手动点审批卡上的允许/批准");
         openAccount(target);
     }
 
     private void showApprovalSettings() {
-        CheckBox enableBox = new CheckBox(this);
-        enableBox.setText("启用审批卡检测与提醒");
+        CheckBox enableBox = styledCheck(new CheckBox(this));
+        enableBox.setText(en() ? "Enable approval-card detection & alerts"
+                : "启用审批卡检测与提醒");
         enableBox.setChecked(store.approvalDetectEnabled);
-        EditText keywords = textField("按钮关键词（逗号分隔）",
+        EditText keywords = textField(en() ? "Button keywords (comma-separated)"
+                        : "按钮关键词（逗号分隔）",
                 store.approvalKeywords);
-        TextView tip = new TextView(this);
-        tip.setText("检测到疑似审批卡时：账号卡片标🔴待审批、顶部出现提醒按钮，"
-                + "点它跳到该账号页面，由你手动点允许/批准。\n"
-                + "本应用不会自动点击或绕过审批——审批是安全确认，必须本人操作。"
-                + "误报多时可改关键词或关闭检测。");
-        tip.setTextSize(12);
-        new AlertDialog.Builder(this)
-                .setTitle("审批提醒设置")
-                .setView(vertical(tip, enableBox,
-                        label("关键词"), keywords))
-                .setPositiveButton("保存", (d, w) -> {
+        TextView tip = tipText(en()
+                ? "When a suspected approval card appears, the account card is "
+                        + "marked and an alert button jumps you to that account "
+                        + "to tap Allow/Approve yourself.\nThis app never clicks "
+                        + "or bypasses approvals — they are a safety confirmation "
+                        + "and must be done by you. Adjust keywords or turn off "
+                        + "if false positives are frequent."
+                : "检测到疑似审批卡时：账号卡片标🔴待审批、顶部出现提醒按钮，"
+                        + "点它跳到该账号页面，由你手动点允许/批准。\n"
+                        + "本应用不会自动点击或绕过审批——审批是安全确认，必须本人操作。"
+                        + "误报多时可改关键词或关闭检测。");
+        LinearLayout layout = vertical(tip, enableBox,
+                label(en() ? "Keywords" : "关键词"), keywords);
+        showFormSheet(t("approval_settings"), null, layout, false,
+                t("save"), cAccent(), () -> {
                     store.approvalDetectEnabled = enableBox.isChecked();
                     String kw = keywords.getText().toString().trim();
                     store.approvalKeywords = kw.isEmpty()
@@ -4278,55 +4859,914 @@ public class MainActivity extends Activity {
                     }
                     store.save();
                     refreshApprovalBanner();
-                    toast("审批提醒设置已保存");
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    toast(t("approval_saved"));
+                    return true;
+                }, null, null, t("cancel"));
+    }
+
+    // ------------------------------------------------------------ appearance page
+    private void showAppearance() {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final SheetForm[] form = new SheetForm[1];
+        Runnable reopen = () -> {
+            if (form[0] != null) form[0].dialog.dismiss();
+            showAppearance();
+        };
+
+        body.addView(label(t("dark_mode")));
+        String[][] modes = {
+                {Appearance.MODE_SYSTEM, t("mode_system"),
+                        en() ? "Currently " + (systemNight() ? "dark" : "light")
+                                : "当前为" + (systemNight() ? "深色" : "浅色")},
+                {Appearance.MODE_LIGHT, t("mode_light"), ""},
+                {Appearance.MODE_DARK, t("mode_dark"), ""}};
+        for (String[] m : modes) {
+            final String mode = m[0];
+            body.addView(optionRow(m[1], m[2], 0, 0,
+                    mode.equals(uiMode), () -> {
+                        setAppearance(mode, null, null);
+                        reopen.run();
+                    }));
+        }
+
+        body.addView(label(t("theme")));
+        for (Appearance.Palette pal : Appearance.themes()) {
+            body.addView(optionRow(pal.name(uiLang),
+                    Appearance.DEFAULT_THEME.equals(pal.id)
+                            ? (en() ? "Default" : "默认") : "",
+                    pal.brand2, pal.brand3,
+                    pal.id.equals(uiThemeId), () -> {
+                        setAppearance(null, pal.id, null);
+                        reopen.run();
+                    }));
+        }
+
+        body.addView(label(t("ui_language")));
+        body.addView(optionRow(t("lang_zh"),
+                en() ? "Interface in Chinese" : "界面显示中文", 0, 0,
+                Appearance.LANG_ZH.equals(uiLang), () -> {
+                    setAppearance(null, null, Appearance.LANG_ZH);
+                    reopen.run();
+                }));
+        body.addView(optionRow(t("lang_en"),
+                en() ? "Interface in English" : "界面显示英文", 0, 0,
+                Appearance.LANG_EN.equals(uiLang), () -> {
+                    setAppearance(null, null, Appearance.LANG_EN);
+                    reopen.run();
+                }));
+        body.addView(tipText(en()
+                ? "Interface language only — each environment's fingerprint "
+                        + "language, quota-fetch keywords and approval keywords "
+                        + "are unaffected."
+                : "只改界面语言：各环境的指纹语言、额度抓取关键词、审批检测关键词"
+                        + "都不受影响。"));
+
+        form[0] = showFormSheet(t("appearance_title"), t("appearance_sub"),
+                body, true, t("close"), cAccent(), () -> true,
+                null, null, null);
+    }
+
+    // ------------------------------------------------------------ cloud sync
+    // Cloudflare Worker account sync (protocol in CloudSync.java).
+    // Requests use Proxy.NO_PROXY on the direct system network: they never
+    // go through any account's proxy/node (ProxyController only affects
+    // WebViews anyway), so sync traffic cannot mix account IPs.
+    private final java.util.concurrent.atomic.AtomicBoolean cloudSyncBusy =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private TextView cloudStatusView;
+    private String cachedSyncPassword;
+    private String lastSeenSyncFingerprint;
+    private long lastSyncChangeAt;
+
+    private SharedPreferences cloudPrefs() {
+        return getSharedPreferences("cloud_sync", MODE_PRIVATE);
+    }
+
+    private boolean cloudSyncAutoEnabled() {
+        return cloudPrefs().getBoolean("auto", false);
+    }
+
+    private boolean cloudConfigured() {
+        SharedPreferences sp = cloudPrefs();
+        return !sp.getString("workerUrl", "").isEmpty()
+                && CloudSync.isValidSyncId(sp.getString("syncId", ""))
+                && !decryptStoredSyncPassword().isEmpty();
+    }
+
+    private String formatSyncTime(long ts) {
+        if (ts <= 0) return t("sync_never");
+        return new java.text.SimpleDateFormat("MM-dd HH:mm",
+                java.util.Locale.ROOT).format(new java.util.Date(ts));
+    }
+
+    private String cloudSyncMenuSubtitle() {
+        if (!cloudConfigured()) return t("menu_cloud_sync_sub_unset");
+        SharedPreferences sp = cloudPrefs();
+        return tf("menu_cloud_sync_sub",
+                formatSyncTime(sp.getLong("lastSyncAt", 0)),
+                t(sp.getBoolean("auto", false) ? "enabled" : "disabled"));
+    }
+
+    private String cloudStatusText() {
+        SharedPreferences sp = cloudPrefs();
+        StringBuilder sb = new StringBuilder();
+        long last = sp.getLong("lastSyncAt", 0);
+        sb.append(last > 0 ? tf("sync_last", formatSyncTime(last))
+                : t("sync_never"));
+        long cloudAt = sp.getLong("cloudUpdatedAt", 0);
+        sb.append('\n').append(cloudAt > 0
+                ? tf("sync_cloud_meta", formatSyncTime(cloudAt),
+                        sp.getString("cloudDevice", ""))
+                : t("sync_cloud_unknown"));
+        String status = sp.getString("lastStatus", "");
+        if (status != null && !status.isEmpty()) {
+            sb.append('\n').append(status);
+        }
+        return sb.toString();
+    }
+
+    private void setCloudStatus(String status) {
+        cloudPrefs().edit().putString("lastStatus", status).apply();
+        runOnUiThread(() -> {
+            if (cloudStatusView != null) {
+                cloudStatusView.setText(cloudStatusText());
+            }
+        });
+    }
+
+    // Password at rest: AES-GCM key in AndroidKeyStore, ciphertext in prefs.
+    private SecretKey syncPasswordKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        String alias = "persona_cloud_sync_pw";
+        if (ks.containsAlias(alias)) {
+            return ((KeyStore.SecretKeyEntry) ks.getEntry(alias, null))
+                    .getSecretKey();
+        }
+        KeyGenerator gen = KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+                "AndroidKeyStore");
+        gen.init(new android.security.keystore.KeyGenParameterSpec.Builder(
+                alias,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT
+                        | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties
+                        .BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore
+                        .KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return gen.generateKey();
+    }
+
+    private String encryptSyncPassword(String password) {
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, syncPasswordKey());
+            byte[] iv = cipher.getIV();
+            byte[] data = cipher.doFinal(
+                    password.getBytes(StandardCharsets.UTF_8));
+            byte[] joined = new byte[iv.length + data.length];
+            System.arraycopy(iv, 0, joined, 0, iv.length);
+            System.arraycopy(data, 0, joined, iv.length, data.length);
+            return Base64.getEncoder().encodeToString(joined);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String decryptStoredSyncPassword() {
+        if (cachedSyncPassword != null) return cachedSyncPassword;
+        String stored = cloudPrefs().getString("passwordEnc", "");
+        if (stored == null || stored.isEmpty()) return "";
+        try {
+            byte[] joined = Base64.getDecoder().decode(stored);
+            byte[] iv = java.util.Arrays.copyOfRange(joined, 0, 12);
+            byte[] data = java.util.Arrays.copyOfRange(joined, 12, joined.length);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, syncPasswordKey(),
+                    new GCMParameterSpec(128, iv));
+            cachedSyncPassword = new String(cipher.doFinal(data),
+                    StandardCharsets.UTF_8);
+            return cachedSyncPassword;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Validate + persist config. Returns {worker, syncId, password} or null. */
+    private String[] saveCloudConfig(String workerRaw, String syncIdRaw,
+                                     String password, boolean auto) {
+        String worker;
+        try {
+            worker = CloudSync.normalizeWorkerUrl(workerRaw, en());
+        } catch (IllegalArgumentException e) {
+            toast(e.getMessage());
+            return null;
+        }
+        String syncId = syncIdRaw == null ? "" : syncIdRaw.trim();
+        if (!CloudSync.isValidSyncId(syncId)) {
+            toast(t("sync_bad_id"));
+            return null;
+        }
+        if (password == null || password.isEmpty()) {
+            toast(t("sync_password_empty"));
+            return null;
+        }
+        String enc = encryptSyncPassword(password);
+        if (enc.isEmpty()) {
+            toast(en() ? "Could not store password securely (KeyStore error)"
+                    : "密码安全存储失败（KeyStore 错误）");
+            return null;
+        }
+        cachedSyncPassword = password;
+        cloudPrefs().edit()
+                .putString("workerUrl", worker)
+                .putString("syncId", syncId)
+                .putString("passwordEnc", enc)
+                .putBoolean("auto", auto)
+                .apply();
+        return new String[]{worker, syncId, password};
+    }
+
+    private void showCloudSync() {
+        SharedPreferences sp = cloudPrefs();
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout statusCard = new LinearLayout(this);
+        statusCard.setOrientation(LinearLayout.VERTICAL);
+        statusCard.setBackground(softGradient(16));
+        statusCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        statusCard.addView(text(t("sync_status"), 12, cMuted(), true));
+        cloudStatusView = text(cloudStatusText(), 13, cText(), false);
+        cloudStatusView.setLineSpacing(0, 1.25f);
+        cloudStatusView.setPadding(0, dp(4), 0, 0);
+        statusCard.addView(cloudStatusView);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusLp.setMargins(0, dp(8), 0, dp(4));
+        statusCard.setLayoutParams(statusLp);
+        body.addView(statusCard);
+
+        EditText workerInput = textField(t("sync_worker_hint"),
+                sp.getString("workerUrl", ""));
+        workerInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        EditText idInput = textField(t("sync_id_hint"),
+                sp.getString("syncId", ""));
+        EditText passInput = textField(t("sync_password_hint"),
+                decryptStoredSyncPassword());
+        passInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        CheckBox showPass = styledCheck(new CheckBox(this));
+        showPass.setText(t("show_password"));
+        showPass.setOnCheckedChangeListener((v, checked) -> {
+            int pos = passInput.getSelectionStart();
+            passInput.setInputType(InputType.TYPE_CLASS_TEXT | (checked
+                    ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            passInput.setSelection(Math.max(0, pos));
+        });
+        CheckBox autoBox = styledCheck(new CheckBox(this));
+        autoBox.setText(t("sync_auto") + " · " + t("sync_auto_sub"));
+        autoBox.setChecked(sp.getBoolean("auto", false));
+
+        Button genBtn = ghostBtn(t("generate"), v -> {
+            idInput.setText(CloudSync.randomSyncId());
+            toast(t("sync_id_generated"));
+        });
+        Button copyIdBtn = ghostBtn(t("copy"), v -> {
+            copyToClipboard(idInput.getText().toString().trim());
+            toast(t("copied"));
+        });
+        LinearLayout idRow = new LinearLayout(this);
+        idRow.setOrientation(LinearLayout.HORIZONTAL);
+        idRow.setGravity(Gravity.CENTER_VERTICAL);
+        idRow.addView(idInput, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams genLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        genLp.setMargins(dp(8), 0, 0, 0);
+        genBtn.setLayoutParams(genLp);
+        idRow.addView(genBtn);
+        LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        copyLp.setMargins(dp(8), 0, 0, 0);
+        copyIdBtn.setLayoutParams(copyLp);
+        idRow.addView(copyIdBtn);
+
+        TextView httpWarn = tipText(t("sync_http_warn"));
+        httpWarn.setTextColor(0xFFB26A00);
+        Runnable refreshWarn = () -> httpWarn.setVisibility(
+                CloudSync.isHttpLocalhost(workerInput.getText().toString())
+                        ? View.VISIBLE : View.GONE);
+        workerInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
+            @Override public void onTextChanged(CharSequence a, int b, int c, int d) {}
+            @Override public void afterTextChanged(Editable a) { refreshWarn.run(); }
+        });
+        refreshWarn.run();
+
+        body.addView(label(t("sync_worker")));
+        body.addView(workerInput);
+        body.addView(httpWarn);
+        body.addView(label(t("sync_id")));
+        body.addView(idRow);
+        body.addView(label(t("sync_password")));
+        body.addView(passInput);
+        body.addView(showPass);
+        body.addView(autoBox);
+
+        java.util.function.Supplier<String[]> readConfig = () ->
+                saveCloudConfig(workerInput.getText().toString(),
+                        idInput.getText().toString(),
+                        passInput.getText().toString(),
+                        autoBox.isChecked());
+
+        Button uploadBtn = primaryBtn(t("sync_upload"), cAccent(), v -> {
+            String[] cfg = readConfig.get();
+            if (cfg != null) doCloudUpload(cfg, false, true);
+        });
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        upLp.setMargins(0, dp(14), 0, 0);
+        uploadBtn.setLayoutParams(upLp);
+        body.addView(uploadBtn);
+
+        Button downloadBtn = ghostBtn(t("sync_download"), v -> {
+            String[] cfg = readConfig.get();
+            if (cfg != null) doCloudDownload(cfg, true);
+        });
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlLp.setMargins(0, dp(8), 0, 0);
+        downloadBtn.setLayoutParams(dlLp);
+        body.addView(downloadBtn);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button testBtn = ghostBtn(t("sync_test"), v -> {
+            String worker;
+            try {
+                worker = CloudSync.normalizeWorkerUrl(
+                        workerInput.getText().toString(), en());
+            } catch (IllegalArgumentException e) {
+                toast(e.getMessage());
+                return;
+            }
+            doCloudHealthCheck(worker);
+        });
+        row.addView(testBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button clearBtn = ghostBtn(t("sync_clear_cloud"), v -> {
+            String[] cfg = readConfig.get();
+            if (cfg == null) return;
+            confirmSheet(t("sync_clear_cloud"),
+                    en() ? "Delete the encrypted blob stored on the Worker? "
+                            + "Local accounts are unaffected. Other devices "
+                            + "will no longer be able to download it."
+                            : "删除 Worker 上保存的加密数据？本机账号不受影响，"
+                            + "其他设备将无法再下载这份数据。",
+                    t("delete"), true, () -> doCloudDelete(cfg));
+        });
+        clearBtn.setTextColor(0xFFE5484D);
+        LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        clearLp.setMargins(dp(8), 0, 0, 0);
+        clearBtn.setLayoutParams(clearLp);
+        row.addView(clearBtn);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(0, dp(8), 0, 0);
+        row.setLayoutParams(rowLp);
+        body.addView(row);
+        body.addView(tipText(t("sync_note")));
+
+        SheetForm form = showFormSheet(t("sync_title"), t("sync_sub"),
+                body, true, t("sync_save_config"), cAccent(), () -> {
+                    if (readConfig.get() == null) return false;
+                    toast(t("sync_config_saved"));
+                    if (cloudStatusView != null) {
+                        cloudStatusView.setText(cloudStatusText());
+                    }
+                    return true;
+                }, null, null, t("close"));
+        form.dialog.setOnDismissListener(d -> cloudStatusView = null);
+    }
+
+    // ---- HTTP (direct system network, Proxy.NO_PROXY)
+    private static class HttpResult {
+        final int code;
+        final String body;
+        HttpResult(int code, String body) { this.code = code; this.body = body; }
+    }
+
+    private HttpResult cloudHttp(String method, String url, String token,
+                                 String jsonBody) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection)
+                new URL(url).openConnection(Proxy.NO_PROXY);
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(10_000);
+        conn.setReadTimeout(20_000);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("User-Agent", "Persona/0.5.1 (Android)");
+        if (token != null) {
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+        }
+        if (jsonBody != null) {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(bytes);
+            }
+        }
+        int code = conn.getResponseCode();
+        InputStream in = code >= 400 ? conn.getErrorStream()
+                : conn.getInputStream();
+        String body = "";
+        if (in != null) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+                if (bos.size() > 20 * 1024 * 1024) {
+                    throw new Exception(en() ? "Cloud data too large"
+                            : "云端数据过大");
+                }
+            }
+            in.close();
+            body = bos.toString("UTF-8");
+        }
+        conn.disconnect();
+        return new HttpResult(code, body);
+    }
+
+    private String cloudErrorMessage(HttpResult r) {
+        if (r.code == 401 || r.code == 403) return t("sync_wrong_password");
+        if (r.code == 404) return t("sync_no_cloud");
+        if (r.code == 413) {
+            return en() ? "Data too large for the Worker (HTTP 413)"
+                    : "数据过大，Worker 拒绝保存（HTTP 413）";
+        }
+        if (r.code == 429) {
+            return en() ? "Too many requests, try again later (HTTP 429)"
+                    : "请求太频繁，请稍后再试（HTTP 429）";
+        }
+        String snippet = r.body == null ? "" : r.body.trim();
+        if (snippet.length() > 120) snippet = snippet.substring(0, 120) + "…";
+        return tf("sync_server_error", r.code, snippet);
+    }
+
+    private void cloudToast(String msg) {
+        runOnUiThread(() -> toast(msg));
+    }
+
+    private void doCloudHealthCheck(String worker) {
+        if (!cloudSyncBusy.compareAndSet(false, true)) {
+            toast(t("sync_busy"));
+            return;
+        }
+        new Thread(() -> {
+            try {
+                HttpResult r = cloudHttp("GET",
+                        CloudSync.healthUrl(worker), null, null);
+                if (r.code >= 200 && r.code < 300) {
+                    setCloudStatus(t("sync_health_ok"));
+                    cloudToast(t("sync_health_ok"));
+                } else {
+                    String msg = tf("sync_health_fail", cloudErrorMessage(r));
+                    setCloudStatus(msg);
+                    cloudToast(msg);
+                }
+            } catch (Exception e) {
+                String msg = tf("sync_health_fail",
+                        tf("sync_network_error", String.valueOf(e.getMessage())));
+                setCloudStatus(msg);
+                cloudToast(msg);
+            } finally {
+                cloudSyncBusy.set(false);
+            }
+        }, "cloud-health").start();
+    }
+
+    private void doCloudDelete(String[] cfg) {
+        if (!cloudSyncBusy.compareAndSet(false, true)) {
+            toast(t("sync_busy"));
+            return;
+        }
+        new Thread(() -> {
+            try {
+                String token = CloudSync.tokenFor(cfg[1], cfg[2]);
+                HttpResult r = cloudHttp("DELETE",
+                        CloudSync.syncUrl(cfg[0], cfg[1]), token, null);
+                if ((r.code >= 200 && r.code < 300) || r.code == 404) {
+                    cloudPrefs().edit()
+                            .putLong("cloudUpdatedAt", 0)
+                            .putString("cloudDevice", "")
+                            .putString("baselineFingerprint", "")
+                            .apply();
+                    setCloudStatus(t("sync_cleared"));
+                    cloudToast(t("sync_cleared"));
+                } else {
+                    String msg = cloudErrorMessage(r);
+                    setCloudStatus(msg);
+                    cloudToast(msg);
+                }
+            } catch (Exception e) {
+                String msg = tf("sync_network_error",
+                        String.valueOf(e.getMessage()));
+                setCloudStatus(msg);
+                cloudToast(msg);
+            } finally {
+                cloudSyncBusy.set(false);
+            }
+        }, "cloud-delete").start();
+    }
+
+    /**
+     * Upload all accounts + groups, encrypted. Unless force, first checks
+     * the cloud: manual uploads warn before overwriting newer cloud data;
+     * auto uploads pull-merge it first so nothing is lost.
+     */
+    private void doCloudUpload(String[] cfg, boolean force, boolean manual) {
+        if (!cloudSyncBusy.compareAndSet(false, true)) {
+            if (manual) toast(t("sync_busy"));
+            return;
+        }
+        if (manual) toast(t("sync_uploading"));
+        new Thread(() -> {
+            boolean[] released = {false};
+            try {
+                String token = CloudSync.tokenFor(cfg[1], cfg[2]);
+                String url = CloudSync.syncUrl(cfg[0], cfg[1]);
+                if (!force) {
+                    HttpResult check = cloudHttp("GET", url, token, null);
+                    if (check.code == 200) {
+                        CloudSync.Remote remote =
+                                CloudSync.parseRemote(check.body);
+                        long known = cloudPrefs().getLong("cloudUpdatedAt", 0);
+                        if (remote.updatedAt > known) {
+                            if (manual) {
+                                cloudSyncBusy.set(false);
+                                released[0] = true;
+                                runOnUiThread(() -> confirmSheet(
+                                        t("sync_upload"),
+                                        (en() ? "The cloud has newer data ("
+                                                + formatSyncTime(remote.updatedAt)
+                                                + ", device " + remote.device
+                                                + "). Download & merge first is "
+                                                + "recommended; uploading now "
+                                                + "overwrites it."
+                                                : "云端有较新数据（"
+                                                + formatSyncTime(remote.updatedAt)
+                                                + "，设备 " + remote.device
+                                                + "）。建议先下载合并；直接上传会覆盖它。"),
+                                        en() ? "Upload anyway" : "仍要上传覆盖",
+                                        true,
+                                        () -> doCloudUpload(cfg, true, true)));
+                                return;
+                            }
+                            // auto: pull-merge newer cloud data, then upload
+                            String plain = decryptCloudBlob(remote, cfg[2]);
+                            List<Env> incoming = SyncFormat.parseExport(plain);
+                            List<GroupChat> groups = SyncFormat.parseGroups(plain);
+                            mergeCloudOnUiAndWait(incoming, groups, remote);
+                        }
+                    } else if (check.code != 404) {
+                        String msg = cloudErrorMessage(check);
+                        setCloudStatus(msg);
+                        if (manual) cloudToast(msg);
+                        return;
+                    }
+                }
+                String fingerprint = CloudSync.localFingerprint(
+                        store.envs, store.groups);
+                List<Env> snapshot = new ArrayList<>(store.envs);
+                collectCookies(snapshot);
+                String plain = SyncFormat.buildExport(snapshot, true,
+                        SingBoxManager.FLAVOR, store.groups, true);
+                String encrypted = SyncCrypto.encrypt(plain, cfg[2]);
+                long now = System.currentTimeMillis();
+                String body = CloudSync.buildPutBody(
+                        CloudSync.encodeBlobText(encrypted), now,
+                        CloudSync.DEVICE);
+                HttpResult r = cloudHttp("PUT", url, token, body);
+                if (r.code >= 200 && r.code < 300) {
+                    cloudPrefs().edit()
+                            .putLong("lastSyncAt", now)
+                            .putLong("lastUploadAt", now)
+                            .putLong("cloudUpdatedAt", now)
+                            .putString("cloudDevice", CloudSync.DEVICE)
+                            .putString("baselineFingerprint", fingerprint)
+                            .apply();
+                    setCloudStatus(tf("sync_uploaded", snapshot.size()));
+                    if (manual) {
+                        cloudToast(tf("sync_uploaded", snapshot.size()));
+                    }
+                } else {
+                    String msg = cloudErrorMessage(r);
+                    setCloudStatus(msg);
+                    if (manual) cloudToast(msg);
+                }
+            } catch (Exception e) {
+                String msg = tf("sync_network_error",
+                        String.valueOf(e.getMessage()));
+                setCloudStatus(msg);
+                if (manual) cloudToast(msg);
+            } finally {
+                if (!released[0]) cloudSyncBusy.set(false);
+            }
+        }, "cloud-upload").start();
+    }
+
+    private String decryptCloudBlob(CloudSync.Remote remote, String password)
+            throws Exception {
+        String encrypted = CloudSync.decodeBlobText(remote.blob);
+        return SyncCrypto.decrypt(encrypted, password);
+    }
+
+    /** Download; manual shows a preview sheet, auto merges if cloud newer. */
+    private void doCloudDownload(String[] cfg, boolean manual) {
+        if (!cloudSyncBusy.compareAndSet(false, true)) {
+            if (manual) toast(t("sync_busy"));
+            return;
+        }
+        if (manual) toast(t("sync_downloading"));
+        new Thread(() -> {
+            boolean[] released = {false};
+            try {
+                String token = CloudSync.tokenFor(cfg[1], cfg[2]);
+                HttpResult r = cloudHttp("GET",
+                        CloudSync.syncUrl(cfg[0], cfg[1]), token, null);
+                if (r.code == 404) {
+                    setCloudStatus(t("sync_no_cloud"));
+                    if (manual) cloudToast(t("sync_no_cloud"));
+                    return;
+                }
+                if (r.code < 200 || r.code >= 300) {
+                    String msg = cloudErrorMessage(r);
+                    setCloudStatus(msg);
+                    if (manual) cloudToast(msg);
+                    return;
+                }
+                CloudSync.Remote remote = CloudSync.parseRemote(r.body);
+                long known = cloudPrefs().getLong("cloudUpdatedAt", 0);
+                if (!manual && remote.updatedAt <= known) {
+                    return; // auto pull: cloud not newer, nothing to do
+                }
+                String plain;
+                try {
+                    plain = decryptCloudBlob(remote, cfg[2]);
+                } catch (Exception e) {
+                    setCloudStatus(t("sync_wrong_password"));
+                    cloudToast(t("sync_wrong_password"));
+                    return;
+                }
+                List<Env> incoming = SyncFormat.parseExport(plain);
+                List<GroupChat> groups = SyncFormat.parseGroups(plain);
+                if (manual) {
+                    cloudSyncBusy.set(false);
+                    released[0] = true;
+                    runOnUiThread(() -> showCloudDownloadPreview(
+                            incoming, groups, remote));
+                } else {
+                    CloudSync.MergeOutcome outcome =
+                            mergeCloudOnUiAndWait(incoming, groups, remote);
+                    if (outcome != null && (outcome.result.added > 0
+                            || outcome.result.overwritten > 0)) {
+                        cloudToast(tf("sync_downloaded", outcome.result.added,
+                                outcome.result.overwritten,
+                                outcome.result.keptLocal));
+                    }
+                }
+            } catch (Exception e) {
+                String msg = tf("sync_network_error",
+                        String.valueOf(e.getMessage()));
+                setCloudStatus(msg);
+                if (manual) cloudToast(msg);
+            } finally {
+                if (!released[0]) cloudSyncBusy.set(false);
+            }
+        }, "cloud-download").start();
+    }
+
+    private void showCloudDownloadPreview(List<Env> incoming,
+                                          List<GroupChat> groups,
+                                          CloudSync.Remote remote) {
+        SyncFormat.Preview preview = SyncFormat.preview(store.envs, incoming);
+        String msg = en()
+                ? "Cloud updated " + formatSyncTime(remote.updatedAt)
+                        + " · device " + remote.device + "\n"
+                        + incoming.size() + " accounts: " + preview.newCount
+                        + " new, " + preview.conflictCount + " conflicts ("
+                        + preview.importNewerCount + " newer in cloud)"
+                        + (groups.isEmpty() ? "" : ", " + groups.size() + " groups")
+                        + ".\nMerge rule: per account, the newer copy wins; "
+                        + "local-only accounts are kept."
+                : "云端更新 " + formatSyncTime(remote.updatedAt)
+                        + " · 设备 " + remote.device + "\n"
+                        + "共 " + incoming.size() + " 个账号：新增 "
+                        + preview.newCount + " 个，冲突 " + preview.conflictCount
+                        + " 个（其中云端较新 " + preview.importNewerCount + " 个）"
+                        + (groups.isEmpty() ? "" : "，群组 " + groups.size() + " 个")
+                        + "。\n合并规则：每账号较新者胜；本机独有账号保留。";
+        TextView body = text(msg, 14, cText(), false);
+        body.setLineSpacing(0, 1.3f);
+        body.setPadding(dp(4), dp(12), dp(4), dp(4));
+        showFormSheet(t("sync_preview_title"), null, body, false,
+                t("sync_merge_now"), cAccent(), () -> {
+                    CloudSync.MergeOutcome outcome =
+                            applyCloudMerge(incoming, groups, remote);
+                    toast(tf("sync_downloaded", outcome.result.added,
+                            outcome.result.overwritten,
+                            outcome.result.keptLocal));
+                    return true;
+                }, null, null, t("cancel"));
+    }
+
+    /** Merge on the UI thread and wait (auto-sync sequencing). */
+    private CloudSync.MergeOutcome mergeCloudOnUiAndWait(
+            List<Env> incoming, List<GroupChat> groups,
+            CloudSync.Remote remote) {
+        final CloudSync.MergeOutcome[] out = new CloudSync.MergeOutcome[1];
+        java.util.concurrent.CountDownLatch latch =
+                new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                out[0] = applyCloudMerge(incoming, groups, remote);
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(15, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {}
+        return out[0];
+    }
+
+    /** Apply a downloaded merge (UI thread). Newer-wins per UUID. */
+    private CloudSync.MergeOutcome applyCloudMerge(List<Env> incoming,
+                                                   List<GroupChat> groups,
+                                                   CloudSync.Remote remote) {
+        CloudSync.MergeOutcome outcome =
+                CloudSync.mergeNewer(store.envs, incoming);
+        String currentUuid = current == null ? null : current.uuid;
+        boolean currentOverwritten = currentUuid != null
+                && outcome.overwrittenUuids.contains(currentUuid);
+        store.envs.clear();
+        store.envs.addAll(outcome.result.merged);
+        GroupChat.mergeInto(store.groups, groups);
+        Env cur = store.byUuid(currentUuid);
+        if (cur == null && !store.envs.isEmpty()) cur = store.envs.get(0);
+        store.currentUuid = cur == null ? null : cur.uuid;
+        store.save();
+        writeCookiesBack(outcome.result.cookieTargets);
+        long now = System.currentTimeMillis();
+        SharedPreferences.Editor ed = cloudPrefs().edit()
+                .putLong("lastSyncAt", now)
+                .putLong("lastDownloadAt", now)
+                .putLong("cloudUpdatedAt", remote.updatedAt)
+                .putString("cloudDevice", remote.device);
+        // Fully in sync only if nothing local-only/newer remains unpushed.
+        if (outcome.localOnly == 0 && outcome.result.keptLocal == 0) {
+            ed.putString("baselineFingerprint",
+                    CloudSync.localFingerprint(store.envs, store.groups));
+        }
+        ed.apply();
+        setCloudStatus(tf("sync_downloaded", outcome.result.added,
+                outcome.result.overwritten, outcome.result.keptLocal));
+        if (cur != null && currentOverwritten) {
+            destroyEnvView(cur);
+            current = cur;
+            appliedProxyKey = null;
+            String restore = AccountLogic.sanitizeLastUrl(cur);
+            switchToEnv(cur, restore.isEmpty() ? SelfCheck.URL : restore,
+                    null, true);
+        } else {
+            if (cur != null) current = cur;
+            updateChrome();
+            if (homeVisible) refreshHome();
+        }
+        return outcome;
+    }
+
+    private String[] storedCloudConfig() {
+        SharedPreferences sp = cloudPrefs();
+        String worker = sp.getString("workerUrl", "");
+        String syncId = sp.getString("syncId", "");
+        String password = decryptStoredSyncPassword();
+        if (worker.isEmpty() || !CloudSync.isValidSyncId(syncId)
+                || password.isEmpty()) return null;
+        return new String[]{worker, syncId, password};
+    }
+
+    /** Auto-sync pull on launch: merge only when the cloud is newer. */
+    private void maybeAutoSyncPull(String reason) {
+        if (!cloudSyncAutoEnabled()) return;
+        String[] cfg = storedCloudConfig();
+        if (cfg == null) return;
+        doCloudDownload(cfg, false);
+    }
+
+    /**
+     * Auto-sync push detection, polled every few seconds: fingerprint the
+     * account/group set; after 12s of quiet (debounce) and at most one
+     * auto-upload per 30s, push. Manual uploads are exempt from throttling.
+     */
+    private void checkSyncDirtiness() {
+        if (store == null || !cloudSyncAutoEnabled()
+                || storedCloudConfig() == null) return;
+        String fp = CloudSync.localFingerprint(store.envs, store.groups);
+        String baseline = cloudPrefs().getString("baselineFingerprint", "");
+        if (fp.equals(baseline)) {
+            lastSeenSyncFingerprint = fp;
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!fp.equals(lastSeenSyncFingerprint)) {
+            lastSeenSyncFingerprint = fp;
+            lastSyncChangeAt = now;
+            return;
+        }
+        long lastUpload = cloudPrefs().getLong("lastUploadAt", 0);
+        if (now - lastSyncChangeAt >= 12_000 && now - lastUpload >= 30_000
+                && !cloudSyncBusy.get()) {
+            String[] cfg = storedCloudConfig();
+            if (cfg != null) doCloudUpload(cfg, false, false);
+        }
+    }
+
+    /** Push pending changes when going to background (min 10s apart). */
+    private void maybeAutoSyncPushOnPause() {
+        if (store == null || !cloudSyncAutoEnabled()) return;
+        String[] cfg = storedCloudConfig();
+        if (cfg == null) return;
+        String fp = CloudSync.localFingerprint(store.envs, store.groups);
+        String baseline = cloudPrefs().getString("baselineFingerprint", "");
+        long lastUpload = cloudPrefs().getLong("lastUploadAt", 0);
+        if (!fp.equals(baseline)
+                && System.currentTimeMillis() - lastUpload >= 10_000) {
+            doCloudUpload(cfg, false, false);
+        }
     }
 
     // ------------------------------------------------------------ export / import sync
     private void showExportOptions(List<Env> envs) {
-        CheckBox cookieBox = new CheckBox(this);
-        cookieBox.setText("包含可收集的 Cookie（按访问过的域名收集，敏感）");
+        CheckBox cookieBox = styledCheck(new CheckBox(this));
+        cookieBox.setText(en() ? "Include collectable cookies (by visited domain, sensitive)" : "包含可收集的 Cookie（按访问过的域名收集，敏感）");
         cookieBox.setChecked(true);
-        CheckBox groupMsgBox = new CheckBox(this);
-        groupMsgBox.setText("包含群组定义与本地消息历史");
+        CheckBox groupMsgBox = styledCheck(new CheckBox(this));
+        groupMsgBox.setText(en() ? "Include group definitions and local message history" : "包含群组定义与本地消息历史");
         groupMsgBox.setChecked(true);
-        CheckBox encryptBox = new CheckBox(this);
-        encryptBox.setText("密码加密（AES-256-GCM，推荐）");
+        CheckBox encryptBox = styledCheck(new CheckBox(this));
+        encryptBox.setText(en() ? "Password encryption (AES-256-GCM, recommended)" : "密码加密（AES-256-GCM，推荐）");
         encryptBox.setChecked(true);
-        EditText pass1 = textField("导出密码（加密时必填）", "");
+        EditText pass1 = textField(en() ? "Export password (required when encrypting)" : "导出密码（加密时必填）", "");
         pass1.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText pass2 = textField("再次输入密码", "");
+        EditText pass2 = textField(en() ? "Repeat password" : "再次输入密码", "");
         pass2.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        TextView warn = new TextView(this);
-        warn.setText("导出含指纹身份、代理/节点凭据" + "与书签。同步到另一台设备导入后，"
-                + "同一环境指纹种子不变。LocalStorage/IndexedDB 无法导出，个别站点可能需重新登录。");
-        warn.setTextSize(12);
+        TextView warn = tipText(en()
+                ? "Export includes fingerprint identity, proxy/node credentials "
+                        + "and bookmarks. Imported on another device, the same "
+                        + "environment keeps its fingerprint seed. LocalStorage/"
+                        + "IndexedDB cannot be exported; some sites may need "
+                        + "re-login."
+                : "导出含指纹身份、代理/节点凭据与书签。同步到另一台设备导入后，"
+                        + "同一环境指纹种子不变。LocalStorage/IndexedDB 无法导出，个别站点可能需重新登录。");
         LinearLayout layout = vertical(warn, cookieBox, groupMsgBox, encryptBox, pass1, pass2);
 
-        new AlertDialog.Builder(this)
-                .setTitle("导出同步（" + envs.size() + " 个账号）")
-                .setView(layout)
-                .setPositiveButton("保存到文件", (d, w) -> {
-                        pendingGroupMessages = groupMsgBox.isChecked();
-                        doExport(envs, cookieBox.isChecked(), encryptBox.isChecked(),
-                                pass1.getText().toString(), pass2.getText().toString(), false);
-                })
-                .setNeutralButton("分享发送", (d, w) -> {
-                        pendingGroupMessages = groupMsgBox.isChecked();
-                        doExport(envs, cookieBox.isChecked(), encryptBox.isChecked(),
-                                pass1.getText().toString(), pass2.getText().toString(), true);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        showFormSheet(tf("export_title", envs.size()), null, layout, false,
+                t("save_to_file"), cAccent(), () -> {
+                    pendingGroupMessages = groupMsgBox.isChecked();
+                    doExport(envs, cookieBox.isChecked(), encryptBox.isChecked(),
+                            pass1.getText().toString(),
+                            pass2.getText().toString(), false);
+                    return true;
+                }, t("share_send"), () -> {
+                    pendingGroupMessages = groupMsgBox.isChecked();
+                    doExport(envs, cookieBox.isChecked(), encryptBox.isChecked(),
+                            pass1.getText().toString(),
+                            pass2.getText().toString(), true);
+                    return true;
+                }, t("cancel"));
     }
 
     private void doExport(List<Env> envs, boolean includeCookies, boolean encrypt,
                           String pass1, String pass2, boolean share) {
         if (encrypt) {
-            if (pass1.isEmpty()) { toast("加密导出必须设置密码"); return; }
-            if (!pass1.equals(pass2)) { toast("两次密码不一致"); return; }
+            if (pass1.isEmpty()) { toast(en() ? "Encrypted export needs a password" : "加密导出必须设置密码"); return; }
+            if (!pass1.equals(pass2)) { toast(en() ? "Passwords do not match" : "两次密码不一致"); return; }
         }
         Runnable build = () -> {
             try {
@@ -4347,22 +5787,23 @@ public class MainActivity extends Activity {
                         try {
                             startActivityForResult(intent, REQ_EXPORT_SAF);
                         } catch (Exception e) {
-                            toast("无法打开文件选择器：" + e.getMessage());
+                            toast((en() ? "Cannot open file picker: " : "无法打开文件选择器：") + e.getMessage());
                         }
                     }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> toast("导出失败：" + e.getMessage()));
+                runOnUiThread(() -> toast((en() ? "Export failed: " : "导出失败：") + e.getMessage()));
             }
         };
         if (!encrypt) {
-            new AlertDialog.Builder(this)
-                    .setTitle("明文导出警告")
-                    .setMessage("明文文件包含节点凭据" + (includeCookies ? "和登录 Cookie" : "")
-                            + "，任何拿到文件的人都能使用。确定明文导出？")
-                    .setPositiveButton("确定明文", (d, w) -> new Thread(build).start())
-                    .setNegativeButton("取消", null)
-                    .show();
+            confirmSheet(en() ? "Plaintext export warning" : "明文导出警告",
+                    en() ? "The plaintext file contains node credentials"
+                            + (includeCookies ? " and login cookies" : "")
+                            + "; anyone with the file can use them. Export anyway?"
+                            : "明文文件包含节点凭据" + (includeCookies ? "和登录 Cookie" : "")
+                            + "，任何拿到文件的人都能使用。确定明文导出？",
+                    en() ? "Export plaintext" : "确定明文", true,
+                    () -> new Thread(build).start());
         } else {
             new Thread(build).start();
         }
@@ -4407,7 +5848,7 @@ public class MainActivity extends Activity {
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(intent, "发送同步文件"));
         } catch (Exception e) {
-            toast("分享失败：" + e.getMessage());
+            toast((en() ? "Share failed: " : "分享失败：") + e.getMessage());
         }
     }
 
@@ -4418,30 +5859,29 @@ public class MainActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_IMPORT_SAF);
         } catch (Exception e) {
-            toast("无法打开文件选择器：" + e.getMessage());
+            toast((en() ? "Cannot open file picker: " : "无法打开文件选择器：") + e.getMessage());
         }
     }
 
     private void handleImportText(String text) {
         if (SyncCrypto.isEncrypted(text)) {
-            EditText pass = textField("导入密码", "");
+            EditText pass = textField(t("import_password"), "");
             pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            new AlertDialog.Builder(this)
-                    .setTitle("文件已加密")
-                    .setView(vertical(pass))
-                    .setPositiveButton("解密导入", (d, w) -> {
+            showFormSheet(t("file_encrypted"), null, vertical(pass), false,
+                    t("decrypt_import"), cAccent(), () -> {
                         String password = pass.getText().toString();
                         new Thread(() -> {
                             try {
                                 String plain = SyncCrypto.decrypt(text, password);
                                 runOnUiThread(() -> previewImport(plain));
                             } catch (Exception e) {
-                                runOnUiThread(() -> toast("解密失败：密码错误或文件损坏"));
+                                runOnUiThread(() -> toast(en()
+                                        ? "Decrypt failed: wrong password or corrupted file"
+                                        : "解密失败：密码错误或文件损坏"));
                             }
                         }).start();
-                    })
-                    .setNegativeButton("取消", null)
-                    .show();
+                        return true;
+                    }, null, null, t("cancel"));
         } else {
             previewImport(text);
         }
@@ -4452,19 +5892,24 @@ public class MainActivity extends Activity {
         try {
             incoming = SyncFormat.parseExport(plain);
         } catch (Exception e) {
-            toast("导入失败：" + e.getMessage());
+            toast((en() ? "Import failed: " : "导入失败：") + e.getMessage());
             return;
         }
         SyncFormat.Preview preview = SyncFormat.preview(store.envs, incoming);
         final List<GroupChat> incomingGroups = SyncFormat.parseGroups(plain);
         RadioGroup group = new RadioGroup(this);
-        String[] labels = {
+        String[] labels = en() ? new String[]{
+                "Keep local (skip conflicting environments)",
+                "Overwrite local with import (recommended: "
+                        + preview.importNewerCount + " newer)",
+                "Save conflicts as copies (new UUID)"}
+                : new String[]{
                 "保留本机（冲突环境不导入）",
                 "用导入覆盖本机（推荐：导入较新 " + preview.importNewerCount + " 个）",
                 "冲突时另存为副本（新 UUID）"};
         RadioButton[] radios = new RadioButton[3];
         for (int i = 0; i < 3; i++) {
-            radios[i] = new RadioButton(this);
+            radios[i] = styledRadio(new RadioButton(this));
             radios[i].setText(labels[i]);
             radios[i].setId(i + 1);
             group.addView(radios[i]);
@@ -4472,42 +5917,37 @@ public class MainActivity extends Activity {
         // Default suggestion: newer wins.
         int defaultIdx = preview.importNewerCount > 0 ? 1 : 0;
         radios[defaultIdx].setChecked(true);
-        TextView info = new TextView(this);
-        info.setText("文件含 " + incoming.size() + " 个账号：新增 " + preview.newCount
-                + " 个，冲突 " + preview.conflictCount + " 个（其中导入版本较新 "
-                + preview.importNewerCount + " 个）"
-                + (incomingGroups.isEmpty() ? "" : "，群组 " + incomingGroups.size() + " 个")
-                + "。\n冲突处理方式：");
+        TextView info = tipText(en()
+                ? "File has " + incoming.size() + " accounts: " + preview.newCount
+                        + " new, " + preview.conflictCount + " conflicts ("
+                        + preview.importNewerCount + " newer in import)"
+                        + (incomingGroups.isEmpty() ? ""
+                                : ", " + incomingGroups.size() + " groups")
+                        + ".\nConflict handling:"
+                : "文件含 " + incoming.size() + " 个账号：新增 " + preview.newCount
+                        + " 个，冲突 " + preview.conflictCount + " 个（其中导入版本较新 "
+                        + preview.importNewerCount + " 个）"
+                        + (incomingGroups.isEmpty() ? "" : "，群组 " + incomingGroups.size() + " 个")
+                        + "。\n冲突处理方式：");
         info.setTextSize(13);
+        info.setTextColor(cText());
         LinearLayout layout = vertical(info, group);
 
-        new AlertDialog.Builder(this)
-                .setTitle("导入预览")
-                .setView(layout)
-                .setPositiveButton("确认导入", (d, w) -> {
+        showFormSheet(t("import_preview"), null, layout, false,
+                t("confirm_import"), cAccent(), () -> {
                     int checked = group.getCheckedRadioButtonId() - 1;
                     SyncFormat.ConflictPolicy policy = checked == 1
                             ? SyncFormat.ConflictPolicy.OVERWRITE
                             : checked == 2 ? SyncFormat.ConflictPolicy.COPY
                             : SyncFormat.ConflictPolicy.KEEP_LOCAL;
                     applyImport(incoming, policy, incomingGroups);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+                    return true;
+                }, null, null, t("cancel"));
     }
 
-    private void applyImport(List<Env> incoming, SyncFormat.ConflictPolicy policy,
-                             List<GroupChat> incomingGroups) {
-        SyncFormat.MergeResult result = SyncFormat.merge(store.envs, incoming, policy);
-        store.envs.clear();
-        store.envs.addAll(result.merged);
-        // Keep current selection if it still exists.
-        Env cur = store.current();
-        if (cur == null && !store.envs.isEmpty()) cur = store.envs.get(0);
-        store.currentUuid = cur == null ? null : cur.uuid;
-        store.save();
-        // Write cookies back into the matching profiles.
-        for (Env target : result.cookieTargets) {
+    /** Write imported cookies back into the matching profiles. */
+    private void writeCookiesBack(List<Env> targets) {
+        for (Env target : targets) {
             CookieManager cm = cookieManagerFor(target);
             if (cm == null || target.exportCookies == null) continue;
             for (String[] c : target.exportCookies) {
@@ -4521,12 +5961,33 @@ public class MainActivity extends Activity {
             }
             cm.flush();
         }
+    }
+
+    private void applyImport(List<Env> incoming, SyncFormat.ConflictPolicy policy,
+                             List<GroupChat> incomingGroups) {
+        SyncFormat.MergeResult result = SyncFormat.merge(store.envs, incoming, policy);
+        store.envs.clear();
+        store.envs.addAll(result.merged);
+        // Keep current selection if it still exists.
+        Env cur = store.current();
+        if (cur == null && !store.envs.isEmpty()) cur = store.envs.get(0);
+        store.currentUuid = cur == null ? null : cur.uuid;
+        store.save();
+        writeCookiesBack(result.cookieTargets);
         int[] groupStats = GroupChat.mergeInto(store.groups, incomingGroups);
         store.save();
-        toast("导入完成：新增 " + result.added + "，覆盖 " + result.overwritten
-                + "，保留本机 " + result.keptLocal + "，副本 " + result.copied
-                + (incomingGroups.isEmpty() ? ""
-                    : "；群组新增 " + groupStats[0] + "，更新 " + groupStats[1]));
+        toast(en() ? "Import done: " + result.added + " added, "
+                        + result.overwritten + " overwritten, "
+                        + result.keptLocal + " kept local, "
+                        + result.copied + " copies"
+                        + (incomingGroups.isEmpty() ? ""
+                                : "; groups " + groupStats[0] + " added, "
+                                        + groupStats[1] + " updated")
+                : "导入完成：新增 " + result.added + "，覆盖 " + result.overwritten
+                        + "，保留本机 " + result.keptLocal + "，副本 " + result.copied
+                        + (incomingGroups.isEmpty() ? ""
+                                : "；群组新增 " + groupStats[0]
+                                        + "，更新 " + groupStats[1]));
         if (cur != null) {
             String restore = AccountLogic.sanitizeLastUrl(cur);
             switchToEnv(cur, restore.isEmpty() ? SelfCheck.URL : restore);
@@ -4556,9 +6017,9 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 try (OutputStream out = getContentResolver().openOutputStream(uri)) {
                     out.write(text.getBytes(StandardCharsets.UTF_8));
-                    runOnUiThread(() -> toast("同步文件已保存：" + pendingExportName));
+                    runOnUiThread(() -> toast((en() ? "Sync file saved: " : "同步文件已保存：") + pendingExportName));
                 } catch (Exception e) {
-                    runOnUiThread(() -> toast("保存失败：" + e.getMessage()));
+                    runOnUiThread(() -> toast((en() ? "Save failed: " : "保存失败：") + e.getMessage()));
                 }
             }).start();
         } else if (requestCode == REQ_IMPORT_SAF) {
@@ -4574,7 +6035,7 @@ public class MainActivity extends Activity {
                     String text = bos.toString("UTF-8");
                     runOnUiThread(() -> handleImportText(text));
                 } catch (Exception e) {
-                    runOnUiThread(() -> toast("读取导入文件失败：" + e.getMessage()));
+                    runOnUiThread(() -> toast((en() ? "Failed to read import file: " : "读取导入文件失败：") + e.getMessage()));
                 }
             }).start();
         }

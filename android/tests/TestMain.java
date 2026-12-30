@@ -40,6 +40,8 @@ public class TestMain {
         testFingerprintScript();
         testAccountExperience();
         testQuotaAutoAndHome();
+        testCloudSync();
+        testAppearanceAndStrings();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -903,6 +905,233 @@ public class TestMain {
                 && diag.contains("[邮箱]"));
         check("diag truncated", AccountLogic.sanitizeDiagText(
                 "0123456789".repeat(10), 20).length() <= 21);
+    }
+
+
+
+    static void testCloudSync() throws Exception {
+        System.out.println("== CloudSync (v0.5.1) ==");
+        // token derivation: deterministic + known vector (protocol-fixed)
+        eq("token known vector",
+                CloudSync.tokenFor("test-sync-id", "password123"),
+                "781b3393b79bb8b06790905f064a901881c9d2270ca9622c6b12f0d6a0241f46");
+        eq("token deterministic",
+                CloudSync.tokenFor("abc12345", "pw"),
+                CloudSync.tokenFor("abc12345", "pw"));
+        check("token depends on password",
+                !CloudSync.tokenFor("abc12345", "pw1")
+                        .equals(CloudSync.tokenFor("abc12345", "pw2")));
+        check("token depends on syncId",
+                !CloudSync.tokenFor("abc12345", "pw")
+                        .equals(CloudSync.tokenFor("abc12346", "pw")));
+        check("token lowercase hex 64",
+                CloudSync.tokenFor("abc12345", "pw")
+                        .matches("[0-9a-f]{64}"));
+
+        // syncId validation ^[A-Za-z0-9_-]{8,64}$
+        check("syncId ok 8", CloudSync.isValidSyncId("abcd1234"));
+        check("syncId ok dash underscore", CloudSync.isValidSyncId("a-b_c-123456"));
+        check("syncId ok 64", CloudSync.isValidSyncId("a".repeat(64)));
+        check("syncId too short", !CloudSync.isValidSyncId("abc123"));
+        check("syncId too long", !CloudSync.isValidSyncId("a".repeat(65)));
+        check("syncId bad chars", !CloudSync.isValidSyncId("abc 12345!"));
+        check("syncId empty", !CloudSync.isValidSyncId(""));
+        check("syncId null", !CloudSync.isValidSyncId(null));
+        String gen = CloudSync.randomSyncId();
+        check("random syncId valid", CloudSync.isValidSyncId(gen));
+        check("random syncId length", gen.length() == 32);
+        check("random syncId unique",
+                !CloudSync.randomSyncId().equals(CloudSync.randomSyncId()));
+
+        // worker URL normalization / https-only rule
+        eq("worker trailing slash stripped",
+                CloudSync.normalizeWorkerUrl("https://sync.example.workers.dev/"),
+                "https://sync.example.workers.dev");
+        eq("sync url", CloudSync.syncUrl("https://w.dev/", "abc12345"),
+                "https://w.dev/v1/sync/abc12345");
+        eq("health url", CloudSync.healthUrl("https://w.dev"),
+                "https://w.dev/");
+        check("http localhost allowed",
+                CloudSync.normalizeWorkerUrl("http://localhost:8787")
+                        .equals("http://localhost:8787"));
+        check("http 127 allowed",
+                CloudSync.normalizeWorkerUrl("http://127.0.0.1:8787")
+                        .startsWith("http://127"));
+        check("isHttpLocalhost", CloudSync.isHttpLocalhost("http://localhost:8787")
+                && !CloudSync.isHttpLocalhost("https://w.dev"));
+        boolean threw = false;
+        try { CloudSync.normalizeWorkerUrl("http://evil.example.com"); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("http non-localhost rejected", threw);
+        threw = false;
+        try { CloudSync.normalizeWorkerUrl("sync.example.com"); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("schemeless worker rejected", threw);
+        threw = false;
+        try { CloudSync.normalizeWorkerUrl("  "); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("empty worker rejected", threw);
+
+        // blob base64 roundtrip incl. full encrypted sync file
+        byte[] raw = new byte[256];
+        for (int i = 0; i < raw.length; i++) raw[i] = (byte) i;
+        check("blob bytes roundtrip", Arrays.equals(
+                CloudSync.decodeBlob(CloudSync.encodeBlob(raw)), raw));
+        String plain = SyncFormat.buildExport(
+                Collections.singletonList(Env.createRandom("云同步账号")),
+                false, "lite");
+        String enc = SyncCrypto.encrypt(plain, "sync-pass");
+        String blob = CloudSync.encodeBlobText(enc);
+        eq("blob text roundtrip", CloudSync.decodeBlobText(blob), enc);
+        eq("blob decrypts with password",
+                SyncCrypto.decrypt(CloudSync.decodeBlobText(blob), "sync-pass"),
+                plain);
+        threw = false;
+        try { CloudSync.decodeBlob("!!!not-base64!!!"); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("bad blob rejected", threw);
+
+        // PUT body / GET parse
+        String body = CloudSync.buildPutBody(blob, 1735689600000L, "android");
+        JSONObject bodyJson = new JSONObject(body);
+        eq("put body blob", bodyJson.getString("blob"), blob);
+        eq("put body updatedAt", bodyJson.getLong("updatedAt"), 1735689600000L);
+        eq("put body device", bodyJson.getString("device"), "android");
+        CloudSync.Remote remote = CloudSync.parseRemote(body);
+        eq("remote blob", remote.blob, blob);
+        eq("remote updatedAt", remote.updatedAt, 1735689600000L);
+        eq("remote device", remote.device, "android");
+        threw = false;
+        try { CloudSync.parseRemote("{\"updatedAt\":1}"); }
+        catch (IllegalArgumentException e) { threw = true; }
+        check("remote without blob rejected", threw);
+
+        // merge: newer-wins per UUID, local-only kept, tie keeps local
+        Env localOld = Env.createRandom("旧");
+        localOld.updatedAt = 1000;
+        Env localNewer = Env.createRandom("本机较新");
+        localNewer.updatedAt = 5000;
+        Env localOnly = Env.createRandom("本机独有");
+        Env incNewer = Env.fromJson(localOld.toJson(false));
+        incNewer.name = "云端较新";
+        incNewer.updatedAt = 2000;
+        incNewer.exportCookies = Arrays.asList(
+                new String[][]{{"https://x.example/", "sid=1"}});
+        Env incOlder = Env.fromJson(localNewer.toJson(false));
+        incOlder.name = "云端较旧";
+        incOlder.updatedAt = 4000;
+        Env incBrandNew = Env.createRandom("云端新增");
+        CloudSync.MergeOutcome out = CloudSync.mergeNewer(
+                Arrays.asList(localOld, localNewer, localOnly),
+                Arrays.asList(incNewer, incOlder, incBrandNew));
+        eq("cloud merge added", out.result.added, 1);
+        eq("cloud merge overwritten", out.result.overwritten, 1);
+        eq("cloud merge keptLocal", out.result.keptLocal, 1);
+        eq("cloud merge localOnly", out.localOnly, 1);
+        eq("cloud merge size", out.result.merged.size(), 4);
+        eq("cloud merge newer name", out.result.merged.get(0).name, "云端较新");
+        eq("cloud merge local newer kept", out.result.merged.get(1).name, "本机较新");
+        check("cloud merge overwritten uuids",
+                out.overwrittenUuids.equals(
+                        Collections.singletonList(localOld.uuid)));
+        eq("cloud merge cookie targets", out.result.cookieTargets.size(), 1);
+        // re-download same blob is a no-op (ties keep local)
+        CloudSync.MergeOutcome again = CloudSync.mergeNewer(
+                out.result.merged, Arrays.asList(incNewer, incBrandNew));
+        eq("cloud merge idempotent added", again.result.added, 0);
+        eq("cloud merge idempotent overwritten", again.result.overwritten, 0);
+
+        // local fingerprint: stable, order-independent, change-sensitive
+        Env f1 = Env.createRandom("指纹1");
+        Env f2 = Env.createRandom("指纹2");
+        String fp1 = CloudSync.localFingerprint(Arrays.asList(f1, f2), null);
+        eq("fingerprint order independent", fp1,
+                CloudSync.localFingerprint(Arrays.asList(f2, f1), null));
+        f1.updatedAt += 1;
+        check("fingerprint changes on touch",
+                !fp1.equals(CloudSync.localFingerprint(
+                        Arrays.asList(f1, f2), null)));
+        check("fingerprint changes on add",
+                !fp1.equals(CloudSync.localFingerprint(
+                        Arrays.asList(f1, f2, Env.createRandom("指纹3")), null)));
+    }
+
+    static void testAppearanceAndStrings() {
+        System.out.println("== Appearance / Strings (v0.5.1) ==");
+        // dark-mode resolution: system/light/dark orthogonal to theme
+        check("mode system follows dark",
+                Appearance.resolveNight("system", true));
+        check("mode system follows light",
+                !Appearance.resolveNight("system", false));
+        check("mode light overrides dark system",
+                !Appearance.resolveNight("light", true));
+        check("mode dark overrides light system",
+                Appearance.resolveNight("dark", false));
+        eq("mode garbage -> system", Appearance.normalizeMode("x"), "system");
+        eq("lang garbage -> zh", Appearance.normalizeLang("fr"), "zh");
+        eq("lang en kept", Appearance.normalizeLang("en"), "en");
+
+        // four themes, complete palettes, light+dark sets differ
+        Appearance.Palette[] themes = Appearance.themes();
+        eq("theme count", themes.length, 4);
+        Set<String> ids = new HashSet<>();
+        for (Appearance.Palette pal : themes) {
+            ids.add(pal.id);
+            boolean complete = pal.nameZh != null && !pal.nameZh.isEmpty()
+                    && pal.nameEn != null && !pal.nameEn.isEmpty();
+            for (int c : pal.allColors()) {
+                if ((c >>> 24) != 0xFF) complete = false;
+            }
+            check("palette complete " + pal.id, complete);
+            check("palette light!=dark bg " + pal.id,
+                    pal.bg(false) != pal.bg(true)
+                            && pal.card(false) != pal.card(true)
+                            && pal.text(false) != pal.text(true));
+            check("palette accent both modes " + pal.id,
+                    pal.accent(false) != 0 && pal.accent(true) != 0);
+        }
+        check("theme ids unique", ids.size() == 4);
+        check("default theme exists",
+                Appearance.theme(Appearance.DEFAULT_THEME).id
+                        .equals(Appearance.DEFAULT_THEME));
+        eq("unknown theme -> default",
+                Appearance.normalizeThemeId("nope"), Appearance.DEFAULT_THEME);
+        check("themes have distinct accents",
+                Appearance.theme("deep-space").accent(false)
+                        != Appearance.theme("ink-gold").accent(false)
+                        && Appearance.theme("ocean").accent(false)
+                        != Appearance.theme("sakura").accent(false));
+
+        // string table: every key has zh + en, lookup + fallback + format
+        check("strings table non-empty", Strings.keys().size() >= 100);
+        boolean aligned = true;
+        for (String key : Strings.keys()) {
+            String[] pair = Strings.entry(key);
+            if (pair == null || pair.length != 2
+                    || pair[0] == null || pair[0].isEmpty()
+                    || pair[1] == null || pair[1].isEmpty()) {
+                aligned = false;
+                System.out.println("  misaligned key: " + key);
+            }
+        }
+        check("strings zh/en aligned", aligned);
+        eq("strings zh lookup", Strings.t("zh", "new_account_fab"), "＋ 新建账号");
+        eq("strings en lookup", Strings.t("en", "new_account_fab"), "＋ New account");
+        eq("strings unknown key fallback", Strings.t("en", "no_such_key"),
+                "no_such_key");
+        eq("strings format en",
+                Strings.tf("en", "home_subtitle", 3, 1, 3),
+                "3 accounts · 1/3 online");
+        check("strings format zh",
+                Strings.tf("zh", "home_subtitle", 3, 1, 3).contains("3 个账号"));
+        // sync + appearance keys present in both languages
+        for (String key : new String[]{"sync_title", "sync_upload",
+                "sync_download", "appearance_title", "mode_system",
+                "theme", "ui_language", "create_open", "quota_board",
+                "groups_title", "menu_cloud_sync"}) {
+            check("strings key " + key, Strings.entry(key) != null
+                    && !Strings.t("en", key).equals(Strings.t("zh", key)));
+        }
     }
 
 

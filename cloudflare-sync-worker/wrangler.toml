@@ -1,0 +1,19 @@
+# 千面 Persona 同步 Worker 配置
+# 部署前：先 `wrangler d1 create persona-sync`，把输出的 database_id
+# 填到下面 database_id 处（替换占位符），再执行 schema.sql 建表后 deploy。
+# 详见 README.md。
+
+name = "persona-sync"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "persona-sync"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# 可选加固 SETUP_SECRET：默认不要设置！
+# 设置后首次创建记录要求请求带 X-Setup-Secret 头，而当前千面 App 不发送此头，
+# 首次上传会被拒绝。仅在客户端支持该头之后，才用
+# `wrangler secret put SETUP_SECRET` 设置（不要把密钥写进本文件）。

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-千面 Persona（电脑版 v0.5.0，Qianmian）
+千面 Persona（电脑版 v0.5.1，Qianmian）
 
 用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 为每个账号创建一个相互隔离的浏览器环境：
@@ -15,6 +15,7 @@
 """
 
 import argparse
+import copy
 import json
 import os
 import random
@@ -31,9 +32,12 @@ from urllib.parse import unquote, urlparse
 
 APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
+import appearance  # noqa: E402
+import cloudsync  # noqa: E402
 import nodeparse  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
+APP_VERSION = "0.5.1"
 DEFAULT_CHROME_MAJOR = 156
 
 
@@ -923,6 +927,17 @@ class Store:
         # 群组单独存 groups.json，不动旧 profiles.json 结构
         self.groups_file = self.root / "groups.json"
         self.groups = self._load_groups()
+        # 数据变更回调（账号同步自动推送用）；suppress_change 时不触发，
+        # 避免拉取合并落盘又立刻触发推送（由调用方决定是否推送收敛）。
+        self.on_change = None
+        self.suppress_change = False
+
+    def _notify_change(self):
+        if self.on_change and not self.suppress_change:
+            try:
+                self.on_change()
+            except Exception:
+                pass  # 自动同步失败不能影响正常保存
 
     def _load(self):
         if self.file.exists():
@@ -938,6 +953,7 @@ class Store:
         tmp.write_text(json.dumps(self.profiles, ensure_ascii=False, indent=2),
                        encoding="utf-8")
         tmp.replace(self.file)
+        self._notify_change()
 
     def _load_groups(self):
         if self.groups_file.exists():
@@ -962,6 +978,7 @@ class Store:
         tmp.write_text(json.dumps(self.groups, ensure_ascii=False, indent=2),
                        encoding="utf-8")
         tmp.replace(self.groups_file)
+        self._notify_change()
 
     def get(self, profile_id):
         for p in self.profiles:
@@ -1719,10 +1736,56 @@ def profile_summary(profile):
 
 
 # ---------------------------------------------------------------------------
+# 账号同步（v0.5.1，自建 Cloudflare Worker，见 cloudsync.py）
+# ---------------------------------------------------------------------------
+def cloud_config_from_args(store, args):
+    """合并已保存配置与命令行 --url/--id/--password（命令行优先）。
+    传了任一参数且没加 --no-save 时保存回配置（密码加密落盘）。"""
+    cfg = cloudsync.load_config(store.root)
+    given = False
+    if getattr(args, "url", None):
+        cfg["worker_url"] = args.url.strip()
+        given = True
+    if getattr(args, "id", None):
+        cfg["sync_id"] = args.id.strip()
+        given = True
+    if getattr(args, "password", None):
+        cfg["password"] = args.password
+        given = True
+    if getattr(args, "auto", None) is not None:
+        cfg["auto"] = bool(args.auto)
+        given = True
+    if given and not getattr(args, "no_save", False):
+        cloudsync.save_config(store.root, cfg)
+    return cfg
+
+
+def cloud_require_config(cfg):
+    if not cfg.get("worker_url"):
+        raise ValueError("还没配置 Worker 地址：加 --url https://你的Worker域名，"
+                         "或先在图形界面「账号同步」里填好保存")
+    if not cloudsync.is_valid_sync_id(cfg.get("sync_id")):
+        raise ValueError("还没配置同步 ID（8–64 位字母/数字/_/-）：加 --id，"
+                         "或先在图形界面「账号同步」里生成保存")
+    if not cfg.get("password"):
+        raise ValueError("还没配置同步密码：加 --password，"
+                         "或先在图形界面「账号同步」里填好保存")
+
+
+def cloud_record_result(store, cfg, status_text, remote_updated_at=0):
+    cfg["last_sync_at"] = syncformat.now_ms()
+    cfg["last_sync_status"] = status_text
+    if remote_updated_at:
+        cfg["last_remote_updated_at"] = remote_updated_at
+    cloudsync.save_config(store.root, cfg)
+
+
+# ---------------------------------------------------------------------------
 # 命令行（不带参数运行则打开图形界面）
 # ---------------------------------------------------------------------------
 def cli(argv):
-    parser = argparse.ArgumentParser(description="千面 Persona（电脑版）")
+    parser = argparse.ArgumentParser(
+        description=f"千面 Persona（电脑版 v{APP_VERSION}）")
     parser.add_argument("--data-dir", help="数据目录，默认 ./data")
     parser.add_argument("--browser-path", help="Chrome/Edge 的可执行文件路径")
     sub = parser.add_subparsers(dest="cmd")
@@ -1807,6 +1870,24 @@ def cli(argv):
     gr = sub.add_parser("groups", help="列出群组（成员可跨平台）")
     gr.add_argument("--history", default="",
                     help="打印某群组本地消息历史（群名）")
+    for name, help_text in [
+            ("sync-push", "账号同步：加密上传全部环境+群组到自建 Worker"),
+            ("sync-pull", "账号同步：从 Worker 下载解密并按 UUID+updatedAt 合并"),
+            ("sync-status", "账号同步：查看配置、Worker 健康与远端状态")]:
+        sp = sub.add_parser(name, help=help_text)
+        sp.add_argument("--url", default="",
+                        help="Worker 地址，如 https://xxx.workers.dev"
+                             "（不填读已保存配置；填了会保存）")
+        sp.add_argument("--id", default="",
+                        help="同步 ID（8–64 位字母/数字/_/-，各端相同）")
+        sp.add_argument("--password", default="",
+                        help="同步密码（各端相同，加密保存到本地配置）")
+        sp.add_argument("--auto", action="store_true", default=None,
+                        help="开启自动同步（图形界面启动拉取、变更后推送）")
+        sp.add_argument("--no-auto", action="store_false", dest="auto",
+                        help="关闭自动同步")
+        sp.add_argument("--no-save", action="store_true",
+                        help="本次参数不保存到本地配置")
     sub.add_parser("download-core", help="下载官方 sing-box 核心（节点转发用）")
     args = parser.parse_args(argv)
 
@@ -2050,6 +2131,74 @@ def cli(argv):
                     print(f"{g['name']}  [{g['uuid'][:8]}]  "
                           f"成员: {'、'.join(group_member_names(store, g)) or '（无）'}  "
                           f"消息: {len(g.get('messages', []))} 条")
+        elif args.cmd in ("sync-push", "sync-pull", "sync-status"):
+            cfg = cloud_config_from_args(store, args)
+            if args.cmd == "sync-status":
+                print(f"Worker 地址: {cfg.get('worker_url') or '（未配置）'}")
+                print(f"同步 ID: {cfg.get('sync_id') or '（未配置）'}")
+                print(f"同步密码: {'已保存（加密）' if cfg.get('password') else '（未配置）'}")
+                print(f"自动同步: {'开' if cfg.get('auto') else '关'}")
+                print(f"上次同步: {cloudsync.fmt_time_ms(cfg.get('last_sync_at') or 0)}"
+                      + (f"（{cfg['last_sync_status']}）"
+                         if cfg.get("last_sync_status") else ""))
+                if cfg.get("worker_url"):
+                    health = cloudsync.health_check(cfg["worker_url"])
+                    print(f"Worker 健康检查: 正常 {health}")
+                if cloudsync.config_ready(cfg):
+                    remote = cloudsync.remote_status(
+                        cfg["worker_url"], cfg["sync_id"], cfg["password"])
+                    if remote["exists"]:
+                        print(f"远端数据: {cloudsync.fmt_time_ms(remote['updated_at'])}"
+                              f" 由 {remote['device'] or '未知设备'} 上传，"
+                              f"约 {remote['blob_bytes']} 字节（密文）")
+                    else:
+                        print("远端数据: 暂无（还没上传过，先 sync-push）")
+                return 0
+            cloud_require_config(cfg)
+            if args.cmd == "sync-push":
+                result = cloudsync.push(cfg["worker_url"], cfg["sync_id"],
+                                        cfg["password"], store.profiles,
+                                        store.groups)
+                store.save()  # 保存可能新生成的 uuid
+                if result.get("warning"):
+                    print(result["warning"], file=sys.stderr)
+                cloud_record_result(
+                    store, cfg,
+                    f"已上传 {result['env_count']} 个环境、"
+                    f"{result['group_count']} 个群组",
+                    result["updated_at"])
+                print(f"已加密上传 {result['env_count']} 个环境、"
+                      f"{result['group_count']} 个群组到 Worker"
+                      f"（{cloudsync.fmt_time_ms(result['updated_at'])}）。"
+                      "服务端只存密文。")
+            else:  # sync-pull
+                got = cloudsync.pull_and_merge(
+                    cfg["worker_url"], cfg["sync_id"], cfg["password"],
+                    store.profiles, store.groups)
+                if got is None:
+                    print("远端暂无数据：先在任一端 sync-push 上传，"
+                          "或检查同步 ID 是否填对。")
+                    return 0
+                merged, merged_groups, stats, meta = got
+                store.profiles = merged
+                store.groups = merged_groups
+                store.save()
+                store.save_groups()
+                for p in merged:
+                    build_extension(store, p)
+                if meta.get("warning"):
+                    print(meta["warning"], file=sys.stderr)
+                g = stats["groups"]
+                cloud_record_result(
+                    store, cfg,
+                    f"已下载合并（新增 {stats['added']}，"
+                    f"覆盖 {stats['overwritten']}，保留 {stats['kept']}）",
+                    meta["updated_at"])
+                print(f"下载合并完成（远端 {cloudsync.fmt_time_ms(meta['updated_at'])}"
+                      f" 由 {meta['device'] or '未知设备'} 上传）："
+                      f"新增 {stats['added']}，覆盖 {stats['overwritten']}，"
+                      f"保留本机 {stats['kept']}；群组新增 {g['added']}，"
+                      f"更新 {g['updated']}，新消息 {g['messages_added']}。")
         elif args.cmd == "download-core":
             path = singboxcore.download_core(print)
             print(f"sing-box 核心已就绪: {path}")
@@ -2081,32 +2230,132 @@ def run_gui(data_root=None, browser_path=None):
         except ValueError:
             config = {}
 
+    # v0.5.1 外观：深浅模式（跟随系统/浅/深）× 4 套主题 × 中英切换，
+    # 三者正交、持久化到 config.json 的 appearance 键（见 appearance.py）。
+    # 跟随系统靠标准库探测（macOS defaults / Windows 注册表 / Linux
+    # gsettings），Tkinter 本身读不到；探测不到默认浅色。
+    settings = appearance.normalize_settings(config.get("appearance"))
+
+    def tr(key, **fmt):
+        return appearance.t(settings["language"], key, **fmt)
+
+    i18n_widgets = []    # (widget, 文案key)：切语言时批量刷新
+    muted_widgets = []   # 次要文字色控件：切深浅/主题时刷新
+    surface_widgets = []  # 非 ttk 控件（Listbox/Text）：手动配色
+
+    def reg(widget, key):
+        widget.configure(text=tr(key))
+        i18n_widgets.append((widget, key))
+        return widget
+
     root = tk.Tk()
-    root.title("千面 Persona")
     root.geometry("1020x680")
     root.minsize(900, 580)
-    # v0.4.0 与安卓端统一视觉：浅灰底、白卡片、紫色强调、平台色点缀
-    root.configure(background="#F6F7F9")
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
     except tk.TclError:
         pass
-    style.configure(".", background="#F6F7F9", foreground="#17191C",
-                    font=("", 11))
-    style.configure("TFrame", background="#F6F7F9")
-    style.configure("TLabel", background="#F6F7F9", foreground="#17191C")
-    style.configure("TButton", background="#FFFFFF", foreground="#17191C",
-                    bordercolor="#E5E7EB", padding=(12, 7), relief="flat")
-    style.map("TButton", background=[("active", "#ECE9FF")])
-    style.configure("Accent.TButton", background="#6C5CE7",
-                    foreground="#FFFFFF", padding=(14, 8))
-    style.map("Accent.TButton", background=[("active", "#5A4BD1")])
-    style.configure("TEntry", fieldbackground="#FFFFFF",
-                    bordercolor="#E5E7EB", padding=(8, 6))
-    style.configure("TCombobox", fieldbackground="#FFFFFF",
-                    bordercolor="#E5E7EB", padding=(8, 5))
-    style.configure("TCheckbutton", background="#F6F7F9")
+
+    def apply_appearance():
+        system_dark = (appearance.detect_system_dark()
+                       if settings["mode"] == "system" else None)
+        colors = appearance.palette(settings["mode"], settings["theme"],
+                                    system_dark)
+        root.configure(background=colors["bg"])
+        style.configure(".", background=colors["bg"],
+                        foreground=colors["text"], font=("", 11))
+        style.configure("TFrame", background=colors["bg"])
+        style.configure("TLabel", background=colors["bg"],
+                        foreground=colors["text"])
+        style.configure("TButton", background=colors["surface"],
+                        foreground=colors["text"],
+                        bordercolor=colors["border"],
+                        padding=(12, 7), relief="flat")
+        style.map("TButton", background=[("active", colors["accent_soft"])])
+        style.configure("Accent.TButton", background=colors["accent"],
+                        foreground=colors["on_accent"], padding=(14, 8))
+        style.map("Accent.TButton",
+                  background=[("active", colors["accent_active"])])
+        style.configure("TEntry", fieldbackground=colors["surface"],
+                        foreground=colors["text"],
+                        bordercolor=colors["border"], padding=(8, 6))
+        style.configure("TCombobox", fieldbackground=colors["surface"],
+                        foreground=colors["text"],
+                        bordercolor=colors["border"], padding=(8, 5))
+        style.configure("TCheckbutton", background=colors["bg"],
+                        foreground=colors["text"])
+        style.configure("TRadiobutton", background=colors["bg"],
+                        foreground=colors["text"])
+        for widget in surface_widgets:
+            try:
+                widget.configure(
+                    background=colors["surface"], foreground=colors["text"],
+                    insertbackground=colors["text"],
+                    selectbackground=colors["accent"],
+                    selectforeground=colors["on_accent"])
+            except tk.TclError:
+                pass
+        for widget in muted_widgets:
+            try:
+                widget.configure(foreground=colors["muted"])
+            except tk.TclError:
+                pass
+        return colors
+
+    def refresh_texts():
+        root.title(f"{tr('app_title')} v{APP_VERSION}")
+        for widget, key in i18n_widgets:
+            try:
+                widget.configure(text=tr(key))
+            except tk.TclError:
+                pass
+
+    mode_var = tk.StringVar(value=settings["mode"])
+    theme_var = tk.StringVar(value=settings["theme"])
+    language_var = tk.StringVar(value=settings["language"])
+
+    def set_setting(key, value):
+        settings[key] = value
+        appearance.save_settings(config_file, settings, config)
+        apply_appearance()
+        refresh_texts()
+        build_menu()
+        status_var.set(tr("appearance_saved")
+                       + (tr("mode_system_note")
+                          if key == "mode" and value == "system" else ""))
+
+    def build_menu():
+        menubar = tk.Menu(root)
+        settings_menu = tk.Menu(menubar, tearoff=0)
+        mode_menu = tk.Menu(settings_menu, tearoff=0)
+        for mode in appearance.MODES:
+            mode_menu.add_radiobutton(
+                label=tr(f"mode_{mode}"), value=mode, variable=mode_var,
+                command=lambda m=mode: set_setting("mode", m))
+        settings_menu.add_cascade(label=tr("menu_mode"), menu=mode_menu)
+        theme_menu = tk.Menu(settings_menu, tearoff=0)
+        for theme_id, theme_def in appearance.THEMES.items():
+            label = theme_def["label_en" if settings["language"] == "en"
+                              else "label_zh"]
+            theme_menu.add_radiobutton(
+                label=label, value=theme_id, variable=theme_var,
+                command=lambda th=theme_id: set_setting("theme", th))
+        settings_menu.add_cascade(label=tr("menu_theme"), menu=theme_menu)
+        language_menu = tk.Menu(settings_menu, tearoff=0)
+        for lang in appearance.LANGUAGES:
+            language_menu.add_radiobutton(
+                label=tr(f"lang_{lang}"), value=lang,
+                variable=language_var,
+                command=lambda lg=lang: set_setting("language", lg))
+        settings_menu.add_cascade(label=tr("menu_language"),
+                                  menu=language_menu)
+        menubar.add_cascade(label=tr("menu_settings"), menu=settings_menu)
+        root.config(menu=menubar)
+
+    apply_appearance()
+    refresh_texts()
+    build_menu()
 
     region_labels = [r["label"] for r in REGIONS]
     label_to_region = {r["label"]: r["id"] for r in REGIONS}
@@ -2122,11 +2371,11 @@ def run_gui(data_root=None, browser_path=None):
     home_var = tk.StringVar(value=PLATFORM_PRESETS[DEFAULT_PLATFORM])
     pinned_var = tk.BooleanVar(value=False)
     filter_var = tk.StringVar(value="全部")
-    status_var = tk.StringVar(value="新建环境 → 填代理 → 启动。地区要和代理 IP 所在地一致。")
+    status_var = tk.StringVar(value=tr("status_default"))
 
     top = ttk.Frame(root, padding=8)
     top.pack(fill="x")
-    ttk.Label(top, text="浏览器路径:").pack(side="left")
+    reg(ttk.Label(top), "browser_path").pack(side="left")
     ttk.Entry(top, textvariable=browser_var).pack(side="left", fill="x", expand=True, padx=6)
 
     def browse_browser():
@@ -2137,22 +2386,24 @@ def run_gui(data_root=None, browser_path=None):
 
     def save_config():
         config["browser_path"] = browser_var.get().strip()
+        config["appearance"] = settings
         config_file.write_text(json.dumps(config, ensure_ascii=False, indent=2),
                                encoding="utf-8")
 
-    ttk.Button(top, text="浏览…", command=browse_browser).pack(side="left")
+    reg(ttk.Button(top, command=browse_browser), "browse").pack(side="left")
 
     body = ttk.Frame(root, padding=(8, 0, 8, 8))
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
     left.pack(side="left", fill="y")
-    ttk.Label(left, text="账号环境（置顶在前）").pack(anchor="w")
+    reg(ttk.Label(left), "account_envs").pack(anchor="w")
     filter_combo = ttk.Combobox(left, textvariable=filter_var,
                                 values=PLATFORM_FILTERS, state="readonly",
                                 width=12)
     filter_combo.pack(anchor="w", pady=(2, 0))
     listbox = tk.Listbox(left, width=38, exportselection=False)
     listbox.pack(fill="y", expand=True, pady=4)
+    surface_widgets.append(listbox)
 
     right = ttk.Frame(body, padding=(12, 0, 0, 0))
     right.pack(side="left", fill="both", expand=True)
@@ -2161,28 +2412,29 @@ def run_gui(data_root=None, browser_path=None):
     platform_combo = ttk.Combobox(
         form, textvariable=platform_var, values=list(PLATFORM_PRESETS))
     rows = [
-        ("环境名称", ttk.Entry(form, textvariable=name_var)),
-        ("平台标签", platform_combo),
-        ("主页 URL", ttk.Entry(form, textvariable=home_var)),
-        ("置顶", ttk.Checkbutton(form, variable=pinned_var,
-                                 text="置顶该账号")),
-        ("地区（跟代理 IP 一致）",
+        ("env_name", ttk.Entry(form, textvariable=name_var)),
+        ("platform", platform_combo),
+        ("home_url", ttk.Entry(form, textvariable=home_var)),
+        ("pinned", reg(ttk.Checkbutton(form, variable=pinned_var),
+                       "pinned_account")),
+        ("region",
          ttk.Combobox(form, textvariable=region_var, values=region_labels,
                       state="readonly")),
-        ("操作系统",
+        ("os",
          ttk.Combobox(form, textvariable=os_var, values=["Windows", "macOS"],
                       state="readonly")),
-        ("代理（可空）", ttk.Entry(form, textvariable=proxy_var)),
-        ("起始网址（可空）", ttk.Entry(form, textvariable=url_var)),
+        ("proxy_optional", ttk.Entry(form, textvariable=proxy_var)),
+        ("start_url_optional", ttk.Entry(form, textvariable=url_var)),
     ]
-    for i, (label, widget) in enumerate(rows):
-        ttk.Label(form, text=label).grid(row=i, column=0, sticky="w", pady=3)
+    for i, (label_key, widget) in enumerate(rows):
+        reg(ttk.Label(form), label_key).grid(
+            row=i, column=0, sticky="w", pady=3)
         widget.grid(row=i, column=1, sticky="ew", pady=3, padx=(8, 0))
     form.columnconfigure(1, weight=1)
-    ttk.Label(form, text="平台可选 Muse / Gemini / ChatGPT 或手输自定义；选预设自动填主页（手改过的主页不覆盖）",
-              foreground="#666").grid(row=len(rows), column=1, sticky="w")
-    ttk.Label(form, text="代理: http://user:pass@host:port / socks5://host:port / vless:// vmess:// 等节点链接",
-              foreground="#666").grid(row=len(rows) + 1, column=1, sticky="w")
+    for j, hint_key in enumerate(("platform_hint", "proxy_hint")):
+        hint = reg(ttk.Label(form), hint_key)
+        muted_widgets.append(hint)
+        hint.grid(row=len(rows) + j, column=1, sticky="w")
 
     def apply_platform_preset(_event=None):
         preset = preset_home_url(platform_var.get(), home_var.get())
@@ -2195,6 +2447,7 @@ def run_gui(data_root=None, browser_path=None):
     detail = tk.Text(right, height=9, wrap="word")
     detail.pack(fill="both", expand=True, pady=(10, 0))
     detail.configure(state="disabled")
+    surface_widgets.append(detail)
 
     displayed = []  # 当前筛选/排序下列表对应的 profile（与 listbox 同序）
 
@@ -2473,6 +2726,241 @@ def run_gui(data_root=None, browser_path=None):
                        f"保留本机 {stats['kept']}；群组新增 {group_stats['added']}，"
                        f"更新 {group_stats['updated']}，新消息 "
                        f"{group_stats['messages_added']}。")
+
+    # ---- 账号同步（v0.5.1）：手动上传/下载 + 自动同步 ----
+    # 自动同步：开关开启且配置完整时，启动拉取合并；数据变更后节流
+    # （8 秒安静期）推送；退出前若有未推送变更则同步推送一次。
+    cloud_dirty = {"value": False}
+
+    def cloud_run(work, on_done, on_error=None):
+        """网络操作放线程，回调回主线程。"""
+        def runner():
+            try:
+                result = work()
+            except Exception as e:  # CloudSyncError 等，中文信息直接展示
+                root.after(0, on_error or
+                           (lambda err: messagebox.showerror(
+                               tr("sync_title"), str(err))), e)
+                return
+            root.after(0, on_done, result)
+        threading.Thread(target=runner, daemon=True).start()
+
+    def cloud_push_now(cfg, report):
+        """report(text) 展示结果。快照深拷贝，避免线程里读到一半被改。"""
+        profiles = copy.deepcopy(store.profiles)
+        groups = copy.deepcopy(store.groups)
+
+        def work():
+            return cloudsync.push(cfg["worker_url"], cfg["sync_id"],
+                                  cfg["password"], profiles, groups)
+
+        def done(result):
+            cloud_dirty["value"] = False
+            store.suppress_change = True
+            try:
+                store.save()  # 保存可能新生成的 uuid
+            finally:
+                store.suppress_change = False
+            cloud_record_result(
+                store, cfg,
+                f"已上传 {result['env_count']} 个环境、"
+                f"{result['group_count']} 个群组", result["updated_at"])
+            report(tr("sync_uploaded", envs=result["env_count"],
+                      groups=result["group_count"],
+                      time=cloudsync.fmt_time_ms(result["updated_at"])))
+        cloud_run(work, done,
+                  lambda e: report(tr("sync_auto_failed", error=e))
+                  if report is status_var.set else
+                  messagebox.showerror(tr("sync_title"), str(e)))
+
+    def cloud_pull_now(cfg, report, auto=False):
+        def work():
+            return cloudsync.pull_plain(cfg["worker_url"], cfg["sync_id"],
+                                        cfg["password"])
+
+        def done(got):
+            if got is None:
+                report(tr("sync_no_remote"))
+                return
+            plain, meta = got
+            merged, merged_groups, stats = cloudsync.merge_cloud_payload(
+                store.profiles, store.groups, plain)
+            store.profiles = merged
+            store.groups = merged_groups
+            store.suppress_change = True
+            try:
+                store.save()
+                store.save_groups()
+            finally:
+                store.suppress_change = False
+            for p in merged:
+                build_extension(store, p)
+            refresh(merged[0]["id"] if merged else None)
+            g = stats["groups"]
+            cloud_record_result(
+                store, cfg,
+                f"已下载合并（新增 {stats['added']}，"
+                f"覆盖 {stats['overwritten']}，保留 {stats['kept']}）",
+                meta["updated_at"])
+            report(tr("sync_downloaded", added=stats["added"],
+                      overwritten=stats["overwritten"], kept=stats["kept"],
+                      g_added=g["added"], g_updated=g["updated"],
+                      g_msgs=g["messages_added"]))
+            # 拉取合并带来了新数据时推送收敛，让远端也是合并后的全集
+            if auto and (stats["added"] or stats["overwritten"]
+                         or g["added"] or g["updated"]
+                         or g["messages_added"]):
+                cloud_dirty["value"] = True
+                auto_pusher.schedule()
+        cloud_run(work, done,
+                  lambda e: report(tr("sync_auto_failed", error=e))
+                  if auto else
+                  messagebox.showerror(tr("sync_title"), str(e)))
+
+    def auto_push():
+        cfg = cloudsync.load_config(store.root)
+        if cfg.get("auto") and cloudsync.config_ready(cfg):
+            cloud_push_now(cfg, status_var.set)
+
+    auto_pusher = cloudsync.ThrottledPusher(
+        lambda: root.after(0, auto_push), delay=8.0)
+
+    def on_store_change():
+        cloud_dirty["value"] = True
+        cfg = cloudsync.load_config(store.root)
+        if cfg.get("auto") and cloudsync.config_ready(cfg):
+            auto_pusher.schedule()
+
+    store.on_change = on_store_change
+
+    @guard
+    def account_sync_dialog():
+        cfg = cloudsync.load_config(store.root)
+        win = tk.Toplevel(root)
+        win.title(tr("sync_title"))
+        win.geometry("560x430")
+        win.transient(root)
+        frame = ttk.Frame(win, padding=14)
+        frame.pack(fill="both", expand=True)
+        url_var2 = tk.StringVar(value=cfg.get("worker_url", ""))
+        id_var = tk.StringVar(value=cfg.get("sync_id", ""))
+        pw_var = tk.StringVar(value=cfg.get("password", ""))
+        auto_var = tk.BooleanVar(value=bool(cfg.get("auto")))
+        last_text = (f"{cloudsync.fmt_time_ms(cfg['last_sync_at'])}"
+                     f"（{cfg['last_sync_status']}）"
+                     if cfg.get("last_sync_at") else tr("sync_never"))
+        dialog_status = tk.StringVar(
+            value=tr("sync_last", status=last_text))
+
+        def report(text):
+            dialog_status.set(text)
+            status_var.set(text)
+
+        rows = [(tr("sync_worker_url"),
+                 ttk.Entry(frame, textvariable=url_var2)),
+                (tr("sync_id"), ttk.Entry(frame, textvariable=id_var)),
+                (tr("sync_password"),
+                 ttk.Entry(frame, textvariable=pw_var, show="*"))]
+        for i, (label, widget) in enumerate(rows):
+            ttk.Label(frame, text=label).grid(
+                row=i, column=0, sticky="w", pady=4)
+            widget.grid(row=i, column=1, sticky="ew", pady=4, padx=(8, 0))
+        frame.columnconfigure(1, weight=1)
+        ttk.Button(frame, text=tr("sync_generate"),
+                   command=lambda: id_var.set(
+                       cloudsync.generate_sync_id())).grid(
+                           row=1, column=2, padx=(8, 0))
+        ttk.Checkbutton(frame, variable=auto_var,
+                        text=tr("sync_auto")).grid(
+                            row=3, column=1, sticky="w", pady=4)
+        hint = ttk.Label(frame, text=tr("sync_hint"), wraplength=500)
+        muted_widgets.append(hint)
+        hint.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 2))
+        ttk.Label(frame, textvariable=dialog_status,
+                  wraplength=500).grid(row=5, column=0, columnspan=3,
+                                       sticky="w", pady=(6, 2))
+
+        def collect(require_full):
+            new_cfg = cloudsync.load_config(store.root)
+            new_cfg["worker_url"] = url_var2.get().strip()
+            new_cfg["sync_id"] = id_var.get().strip()
+            new_cfg["password"] = pw_var.get()
+            new_cfg["auto"] = bool(auto_var.get())
+            if new_cfg["worker_url"]:
+                url, warning = cloudsync.normalize_worker_url(
+                    new_cfg["worker_url"])
+                new_cfg["worker_url"] = url
+                if warning:
+                    report(warning)
+            if new_cfg["sync_id"] and not cloudsync.is_valid_sync_id(
+                    new_cfg["sync_id"]):
+                raise ValueError("同步 ID 格式不对：8–64 位，只能用字母、"
+                                 "数字、下划线和连字符。")
+            if require_full:
+                cloud_require_config(new_cfg)
+            cloudsync.save_config(store.root, new_cfg)
+            return new_cfg
+
+        def guard_dialog(fn):
+            def wrapped():
+                try:
+                    fn()
+                except ValueError as e:
+                    messagebox.showerror(tr("sync_title"), str(e),
+                                         parent=win)
+            return wrapped
+
+        @guard_dialog
+        def save_only():
+            collect(require_full=False)
+            report(tr("sync_saved"))
+
+        @guard_dialog
+        def upload():
+            new_cfg = collect(require_full=True)
+            report(tr("sync_uploading"))
+            cloud_push_now(new_cfg, report)
+
+        @guard_dialog
+        def download():
+            new_cfg = collect(require_full=True)
+            report(tr("sync_downloading"))
+            cloud_pull_now(new_cfg, report)
+
+        @guard_dialog
+        def check():
+            new_cfg = collect(require_full=True)
+            report(tr("sync_checking"))
+
+            def work():
+                cloudsync.health_check(new_cfg["worker_url"])
+                return cloudsync.remote_status(
+                    new_cfg["worker_url"], new_cfg["sync_id"],
+                    new_cfg["password"])
+
+            def done(remote):
+                if remote["exists"]:
+                    report(tr("sync_remote_exists",
+                              time=cloudsync.fmt_time_ms(
+                                  remote["updated_at"]),
+                              device=remote["device"] or "desktop",
+                              size=remote["blob_bytes"]))
+                else:
+                    report(tr("sync_remote_empty"))
+            cloud_run(work, done,
+                      lambda e: messagebox.showerror(
+                          tr("sync_title"), str(e), parent=win))
+
+        btns = ttk.Frame(frame)
+        btns.grid(row=6, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        for text_key, cmd in [("sync_save_config", save_only),
+                              ("sync_upload", upload),
+                              ("sync_download", download),
+                              ("sync_check", check),
+                              ("sync_close", win.destroy)]:
+            ttk.Button(btns, text=tr(text_key), command=cmd).pack(
+                side="left", padx=(0, 6))
+        apply_appearance()
 
     def download_core_gui():
         if singboxcore.find_core():
@@ -3026,31 +3514,61 @@ def run_gui(data_root=None, browser_path=None):
     buttons = ttk.Frame(right)
     buttons.pack(fill="x", pady=(10, 0))
     button_rows = [
-        [("新建环境", create_profile),
-         ("保存修改", save_profile),
-         ("自定义环境信息", custom_identity_dialog),
-         ("启动环境", lambda: do_launch()),
-         ("打开 IP 检测", lambda: do_launch(CHECK_URLS["ippure"])),
-         ("复制", copy_profile),
-         ("换指纹", regen_fingerprint),
-         ("删除", delete_profile)],
-        [("额度看板", quota_dashboard),
-         ("群组", groups_dialog),
-         ("导出同步", export_sync),
-         ("导入同步", import_sync),
-         ("下载 sing-box 核心", download_core_gui),
-         ("数据文件夹", open_data_folder)],
+        [("btn_create", create_profile),
+         ("btn_save", save_profile),
+         ("btn_custom", custom_identity_dialog),
+         ("btn_launch", lambda: do_launch()),
+         ("btn_ip_check", lambda: do_launch(CHECK_URLS["ippure"])),
+         ("btn_copy", copy_profile),
+         ("btn_regen", regen_fingerprint),
+         ("btn_delete", delete_profile)],
+        [("btn_quota", quota_dashboard),
+         ("btn_groups", groups_dialog),
+         ("btn_export", export_sync),
+         ("btn_import", import_sync),
+         ("btn_account_sync", account_sync_dialog),
+         ("btn_download_core", download_core_gui),
+         ("btn_data_folder", open_data_folder)],
     ]
     for row_buttons in button_rows:
         row_frame = ttk.Frame(buttons)
         row_frame.pack(fill="x", pady=(0, 6))
-        for text, cmd in row_buttons:
-            ttk.Button(row_frame, text=text, command=cmd).pack(
+        for text_key, cmd in row_buttons:
+            reg(ttk.Button(row_frame, command=cmd), text_key).pack(
                 side="left", padx=(0, 6))
 
-    ttk.Label(root, textvariable=status_var, padding=(8, 4),
-              foreground="#444").pack(fill="x")
+    status_label = ttk.Label(root, textvariable=status_var, padding=(8, 4))
+    muted_widgets.append(status_label)
+    status_label.pack(fill="x")
+    apply_appearance()
     refresh(store.profiles[0]["id"] if store.profiles else None)
+
+    def on_close():
+        # 自动同步：退出前有未推送变更则同步推送一次（最多等超时时长）
+        cfg = cloudsync.load_config(store.root)
+        if (cloud_dirty["value"] and cfg.get("auto")
+                and cloudsync.config_ready(cfg)):
+            auto_pusher.cancel()
+            try:
+                result = cloudsync.push(
+                    cfg["worker_url"], cfg["sync_id"], cfg["password"],
+                    copy.deepcopy(store.profiles),
+                    copy.deepcopy(store.groups))
+                cloud_record_result(store, cfg, "退出前自动上传",
+                                    result["updated_at"])
+            except Exception as e:
+                if not messagebox.askyesno(
+                        tr("sync_title"),
+                        tr("sync_exit_push_failed", error=e)):
+                    return
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    # 自动同步：启动后拉取合并（不阻塞界面打开）
+    startup_cfg = cloudsync.load_config(store.root)
+    if startup_cfg.get("auto") and cloudsync.config_ready(startup_cfg):
+        root.after(300, lambda: cloud_pull_now(startup_cfg,
+                                               status_var.set, auto=True))
     root.mainloop()
     return 0
 

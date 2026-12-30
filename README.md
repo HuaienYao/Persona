@@ -9,7 +9,7 @@
 
 安卓指纹浏览器 + Windows/macOS 电脑配套 · 不限环境 · 强隔离 · 占用极小 · 无账号无遥测
 
-[![Version](https://img.shields.io/badge/version-v0.5.0-6d4bd8)](#版本历程)
+[![Version](https://img.shields.io/badge/version-v0.5.1-6d4bd8)](#版本历程)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84)](#安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](#许可证)
 
@@ -31,8 +31,9 @@
 - **代理与节点**：直连 / HTTP / HTTPS / SOCKS5（可带认证）；full 版内嵌 sing-box 内核，支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / AnyTLS 分享链接与高级 JSON。本地 SOCKS 入站，不走 VPN/TUN，不与系统代理客户端冲突；代理失败绝不回退直连。
 - **叠号式多账号**：账号卡片首页（平台色标、额度进度条、在线/待审批徽标）、保活池默认 3 个账号同时在线（不同出口的后台账号自动暂停，防串代理）、本地群聊广播填充（填入输入框，用户确认后逐个发送）、审批卡检测提醒（只提醒不自动点）。
 - **额度自动获取**：Muse 账号登录后、刷新、切回时后台静默读取使用情况，接口直读优先，更新额度看板进度条（绿/黄/红分级、重置日期、额外额度）。
-- **多端同步**：密码加密的导出/导入文件（AES-256-GCM + PBKDF2-HMAC-SHA256），安卓 / Windows / macOS 同格式，UUID 合并与冲突处理；无账号、无服务器。
-- **界面**：沉浸全屏网页 + 可拖动悬浮球、底部抽屉菜单、深浅色跟随系统。
+- **多端同步**：密码加密的导出/导入文件（AES-256-GCM + PBKDF2-HMAC-SHA256），安卓 / Windows / macOS 同格式，UUID 合并与冲突处理。
+- **自建账号同步**：可选部署自己的 Cloudflare Worker + D1（见 [`cloudflare-sync-worker/`](cloudflare-sync-worker/)），同步 ID + 密码、端到端加密，服务端只存密文；安卓与电脑版均支持上传/下载/自动同步。
+- **界面**：沉浸全屏网页 + 可拖动悬浮球、底部抽屉菜单；暗黑模式三档（跟随系统/浅色/深色）、4 套主题（深空紫/墨黑金/海洋蓝/樱花粉）、中英双语切换。
 - **隐私**：无账号、无遥测、无广告、无验证码绕过。
 
 ## 安装
@@ -47,7 +48,7 @@
 
 安装包在 [`releases/`](releases/) 目录。两版同包名（`com.hirosi.fpbrowser`）同签名，可覆盖安装切换、数据保留。要求 Android 8.0+；full 版仅 arm64-v8a。APK 为自签名侧载，不在应用商店上架：下载后点开安装，按系统提示允许「安装未知应用」即可。
 
-> 历史版本说明：开发过程中各版本 APK 以同名文件覆盖交付，未单独留存；本仓库 `releases/` 为当前 v0.5.0，版本演进见 [CHANGELOG.md](CHANGELOG.md)。
+> 历史版本说明：开发过程中各版本 APK 以同名文件覆盖交付，未单独留存；本仓库 `releases/` 为当前 v0.5.1，版本演进见 [CHANGELOG.md](CHANGELOG.md)。
 
 ### 电脑版（Windows / macOS）
 
@@ -61,6 +62,7 @@
 4. **自查**：菜单「指纹自查页」核对 UA/时区/语言/Canvas/WebGL 是否随环境变化且稳定。注意 Google「my time zone」等结果按出口 IP 定位，改浏览器时区不会变，需配对应地区代理。
 5. **额度**：Muse 账号登录后自动获取，看板与卡片以进度条显示；Gemini/ChatGPT 无公开用量页，手动录入。
 6. **同步**：菜单「导出同步」设密码生成加密文件，另一台设备「导入同步」选文件输密码，按 UUID 合并（保留本机/覆盖/另存副本）。导出文件可能含节点凭据与登录 Cookie，务必加密并妥善保管。
+   - **账号同步（Cloudflare）**：按 [`cloudflare-sync-worker/README.md`](cloudflare-sync-worker/README.md) 部署自己的 Worker + D1（免费、无需域名），把 workers.dev 地址填进 App「账号同步」，各端设相同同步 ID 与密码即可上传/下载/自动同步。数据端到端加密，服务端只见密文；**密码丢失数据不可恢复**。
 7. **群聊**：建本地群组拉多个账号，广播消息填入各账号输入框，逐个确认发送。
 
 ## 架构与已知限制
@@ -93,7 +95,7 @@ cd desktop && python3 -m unittest discover tests
 
 ## 版本历程
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.0**（2026-12-30，含同日小修，小修不升版本号）。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.1**（2026-12-30）。
 
 ## 许可证
 

@@ -1,4 +1,4 @@
-# 千面 Persona（电脑版 v0.5.0 · Windows / Mac）
+# 千面 Persona（电脑版 v0.5.1 · Windows / Mac）
 
 千人千面——与安卓版配套的电脑端（v0.5.0 起与安卓版同名「千面 Persona」）：用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 给每个账号一个相互隔离的浏览器环境，并与手机**共用同一套同步文件格式**。
@@ -10,6 +10,10 @@
 - **一致的指纹**：UA、语言、时区、屏幕、CPU、内存、WebGL、Canvas/Audio 噪声种子；
   从手机同步过来的环境保持**同一指纹种子与设备参数**，手机电脑身份一致
 - **无账号同步**：加密导出/导入文件（AES-256-GCM），安卓/Windows/Mac 三端互通
+- **账号同步（v0.5.1）**：自建 Cloudflare Worker 端到端加密同步，
+  同步 ID + 密码、服务端只存密文，可开自动同步（见下）
+- **外观（v0.5.1）**：深浅模式（跟随系统/浅色/深色）× 4 套主题
+  （深空紫/墨黑金/海洋蓝/樱花粉）× 中英切换，菜单「设置」里调、自动保存
 - 只依赖 Python 标准库，不用 `pip install` 任何东西（AES-GCM 为内置纯 Python 实现）
 
 > **时区说明（v0.2.1）**：时区设置只改浏览器报告的时区（Intl、Date.toString、getTimezoneOffset 等，自查页有四项实测可核对）。Google 搜 `my time zone` 这类结果是按**出口 IP 的地理位置**在服务端生成的，改时区不会变——想让它显示东京，必须给该环境配日本代理/节点，不能直连。
@@ -168,8 +172,56 @@ LocalStorage/IndexedDB 无法导出；电脑端导出暂不收集 Cookie
 个别站点可能仍需重新登录，不要指望 100% 迁移登录态。
 
 同步格式 v1（`.fbrowser`，JSON 带 format/version/UUID/updatedAt）三端一致。
-**账号同步为后续计划**：设想 Cloudflare 自建（Worker + D1，同步 ID + 密码、
-端到端加密、服务器只存密文），格式已预留兼容，v0.1 不实现。
+
+## 账号同步（v0.5.1，自建 Cloudflare Worker）
+
+不想手动传文件时，用自建 Worker 同步：数据在本机加密后才上传，
+服务端只存密文和 token 哈希，看不到你的环境/代理/密码。
+
+1. **先部署 Worker**：按配套 Worker 包的 README 部署到你自己的
+   Cloudflare 账号，拿到 Worker 地址（如 `https://xxx.workers.dev`）。
+2. 点主界面「账号同步」：填 Worker 地址，点「生成」随机生成一个
+   同步 ID（或自己填 8–64 位字母/数字/_/-），设同步密码，保存配置。
+3. 另一端（安卓/另一台电脑）填**同一个** Worker 地址、同步 ID 和密码。
+4. 一端点「上传（推送）」，另一端点「下载（拉取合并）」。
+   合并按环境 UUID + updatedAt：较新者覆盖、较旧保留本机、新环境新增；
+   群组消息按 id 去重合并。「检查状态」可看远端何时由哪端上传。
+5. **自动同步**：对话框里勾选后，程序启动自动拉取合并，数据变更后
+   节流推送（约 8 秒安静期合并成一次），退出前有未推送变更会再推一次。
+
+命令行同样可同步（参数填了会保存到本地配置，之后可省略）：
+
+```bash
+python app.py sync-push --url https://xxx.workers.dev --id 你的同步ID --password 你的密码 --auto
+python app.py sync-pull
+python app.py sync-status
+```
+
+**安全说明（重要）**：
+
+- 同步密码同时用于派生访问 token 和加密数据（AES-256-GCM，
+  与导出文件同一套）。**密码丢失不可恢复**——服务端只有密文，
+  没有任何找回渠道；同步 ID 和密码都要自己记好（建议存密码管理器）。
+- 改密码等于换一套 token，旧数据无法用新密码访问；要换密码先在
+  旧密码下下载合并，再用新密码重新上传。
+- 本机保存的同步密码不明文落盘：用数据目录里的本地随机密钥文件
+  `.cloudsync.key`（权限 600）加密后存 `cloudsync.json`。
+  但拿到整个数据目录的人仍能解出密码——数据目录本来就含代理凭据，
+  请整体保管，不要外传、不要放公开网盘。
+- Worker 地址必须 https（http 仅允许 localhost 本地调试）。
+
+## 外观设置（v0.5.1）
+
+菜单「设置」里三项，互相独立、自动保存（`data/config.json`）：
+
+- **深浅模式**：跟随系统 / 浅色 / 深色。跟随系统靠标准库探测
+  （macOS 系统外观、Windows 注册表、Linux gsettings），
+  Tkinter 本身读不到；探测不到时默认浅色。切换系统深浅后
+  需重启程序或重选一次才生效（不做实时监听）。
+- **主题**：深空紫（默认）/ 墨黑金 / 海洋蓝 / 樱花粉，
+  强调色、按钮 hover/选中色、标题栏配色随之变化，与深浅任意组合。
+- **语言**：中文 / English，覆盖主要界面文案（主窗口、菜单、
+  账号同步对话框）；环境详情、额度/群组等深层文案暂仍中文。
 
 ## 命令行（可选）
 
@@ -181,6 +233,9 @@ python app.py launch 账号1 --check ippure
 python app.py download-core
 python app.py export --out sync.fbrowser --password 你的密码
 python app.py import sync.fbrowser --password 你的密码 --policy overwrite
+python app.py sync-push --url https://xxx.workers.dev --id 同步ID --password 你的密码
+python app.py sync-pull
+python app.py sync-status
 python app.py delete 账号1
 ```
 
@@ -190,6 +245,8 @@ python app.py delete 账号1
 
 程序旁边的 `data/`：`profiles.json` 环境配置（**代理/节点凭据明文**，
 只放自己电脑，别外传），`groups.json` 群组与本地消息历史，
+`config.json` 浏览器路径与外观设置，
+`cloudsync.json` 账号同步配置（密码加密保存）+ `.cloudsync.key` 本地密钥，
 `profiles/<id>/` 每环境浏览器数据，
 `extensions/<id>/` 自动生成的指纹扩展，`sing-box/` 下载的核心（如有）。
 
@@ -217,3 +274,5 @@ python app.py delete 账号1
 
 
 > v0.5.0：品牌「千面 Persona」；额度摘要带文本进度条（████░░░░ 80%）。Muse 额度自动获取在安卓端执行，同步过来后电脑版看板直接显示，电脑版可手动校准。
+>
+> v0.5.1：账号同步（自建 Cloudflare Worker，端到端加密，手动/自动推送拉取，CLI `sync-push`/`sync-pull`/`sync-status`）；外观设置（深浅模式跟随系统/浅/深 × 深空紫/墨黑金/海洋蓝/樱花粉 4 套主题 × 中英切换，菜单「设置」）。

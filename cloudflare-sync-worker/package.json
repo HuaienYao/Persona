@@ -1,0 +1,18 @@
+{
+  "name": "persona-sync",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "千面 Persona 自建 Cloudflare 账号同步 Worker（零知识密文存储，D1 分片）",
+  "scripts": {
+    "db:create": "wrangler d1 create persona-sync",
+    "db:init": "wrangler d1 execute persona-sync --remote --file=./schema.sql",
+    "db:init:local": "wrangler d1 execute persona-sync --local --file=./schema.sql",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "node --test \"tests/*.test.js\""
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
