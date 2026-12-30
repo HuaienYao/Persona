@@ -203,10 +203,23 @@ public class MainActivity extends Activity {
         return cachedRealChromeVersion;
     }
 
-    /** Align a fresh identity's Chrome version to the real WebView. */
+    /** Real device Android release, e.g. "16". */
+    private String realAndroidVersion() {
+        String v = Build.VERSION.RELEASE;
+        return Env.isValidAndroidVersion(v) ? v.trim() : null;
+    }
+
+    /**
+     * Align a fresh identity's Chrome + Android versions to the real
+     * device. Only for new/regenerated identities: existing, imported
+     * or manually edited environments are never silently changed
+     * (editor shows a warning + one-tap align instead).
+     */
     private void alignToRealWebView(Env e) {
         String real = realWebViewChromeVersion();
         if (real != null) e.alignChromeVersion(real);
+        String realAndroid = realAndroidVersion();
+        if (realAndroid != null) e.alignAndroidVersion(realAndroid);
     }
 
     // ------------------------------------------------------------ lifecycle
@@ -2415,7 +2428,7 @@ public class MainActivity extends Activity {
                     String html = SelfCheck.html(env, multiProfile,
                             SingBoxManager.FLAVOR + " · " + SingBoxManager.version(),
                             realWebViewChromeVersion(), uiLang, night(),
-                            cAccent());
+                            cAccent(), realAndroidVersion());
                     return new WebResourceResponse("text/html", "utf-8",
                             new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
                 }
@@ -3293,6 +3306,45 @@ public class MainActivity extends Activity {
                     toast(en() ? "Aligned to Chrome " + realChrome + "; save to apply" : "已对齐为 Chrome " + realChrome + "，保存后生效");
                 });
 
+        final String realAndroid = realAndroidVersion();
+        TextView androidWarnView = new TextView(this);
+        androidWarnView.setTextSize(12);
+        androidWarnView.setTextColor(0xFFB26A00);
+        Runnable refreshAndroidWarn = () -> {
+            int envMajor = Env.androidMajorOf(androidVerInput.getText().toString());
+            int realMajor = Env.androidMajorOf(realAndroid);
+            boolean mismatch = realMajor > 0 && envMajor > 0 && envMajor != realMajor;
+            androidWarnView.setText(mismatch
+                    ? "注意：真机是安卓 " + realAndroid + "，环境是安卓 "
+                      + androidVerInput.getText().toString().trim()
+                      + "。旧安卓版本配新版 Chrome 组合不合理，可能被风控拒绝"
+                      + "（实测 Meta 注册因此被拒）。建议一键对齐真机；"
+                      + "手动填写的值不会被自动覆盖。"
+                    : "");
+            androidWarnView.setVisibility(mismatch ? View.VISIBLE : View.GONE);
+        };
+        androidVerInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { refreshAndroidWarn.run(); }
+        });
+        refreshAndroidWarn.run();
+        Button alignAndroidBtn = btn(
+                "一键对齐真机安卓版本"
+                        + (realAndroid == null ? "（未能检测）" : "（安卓 " + realAndroid + "）"),
+                v -> {
+                    if (realAndroid == null) { toast("未能检测到真机安卓版本"); return; }
+                    androidVerInput.setText(realAndroid);
+                    Env probe = new Env();
+                    probe.model = modelInput.getText().toString().trim().isEmpty()
+                            ? e.model : modelInput.getText().toString().trim();
+                    probe.androidVersion = realAndroid;
+                    probe.chromeVersion = chromeVerInput.getText().toString().trim();
+                    uaInput.setText(probe.buildUserAgent());
+                    refreshAndroidWarn.run();
+                    toast("已对齐为安卓 " + realAndroid + "，保存后生效");
+                });
+
         // Preset pickers write into the text fields; fields stay editable.
         regionSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
@@ -3406,6 +3458,7 @@ public class MainActivity extends Activity {
                 label(en() ? "Brand" : "品牌"), brandInput,
                 label(en() ? "Model" : "机型"), modelInput,
                 label(en() ? "Android version" : "安卓版本"), androidVerInput,
+                androidWarnView, alignAndroidBtn,
                 label(en() ? "Chrome version" : "Chrome 版本"), chromeVerInput,
                 chromeWarnView, alignChromeBtn,
                 label("User-Agent"), uaInput,

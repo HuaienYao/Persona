@@ -624,6 +624,23 @@ public class TestMain {
         check("align idempotent", !ae.alignChromeVersion("143.0.7499.34"));
         check("align rejects garbage", !ae.alignChromeVersion("not-a-version")
                 && ae.chromeVersion.equals("143.0.7499.34"));
+        // Android version alignment (real device, e.g. 16)
+        check("androidMajorOf", Env.androidMajorOf("16") == 16
+                && Env.androidMajorOf("13.1") == 13
+                && Env.androidMajorOf("x") == -1
+                && Env.androidMajorOf(null) == -1);
+        ae.androidVersion = "13";
+        ae.userAgent = ae.buildUserAgent();
+        check("align android changes", ae.alignAndroidVersion("16"));
+        eq("align androidVersion", ae.androidVersion, "16");
+        check("align android UA follows",
+                ae.userAgent.contains("Android 16;"));
+        check("align android keeps model/seed",
+                ae.model.equals(modelBefore) && ae.seed == seedBefore2);
+        check("align android idempotent", !ae.alignAndroidVersion("16"));
+        check("align android rejects garbage",
+                !ae.alignAndroidVersion("not-a-version")
+                && ae.androidVersion.equals("16"));
         String ajs = FingerprintScript.build(ae);
         check("script UA-CH major aligned", ajs.contains("cvm:'143'"));
     }

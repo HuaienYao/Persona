@@ -376,6 +376,36 @@ public class Env {
      * real one contradicts the headers and detection sites flag it.
      * Returns true if the version actually changed.
      */
+    public static boolean isValidAndroidVersion(String version) {
+        return version != null && version.trim().matches("\\d{1,2}(\\.\\d+)?");
+    }
+
+    public static int androidMajorOf(String version) {
+        if (!isValidAndroidVersion(version)) return -1;
+        String v = version.trim();
+        int dot = v.indexOf('.');
+        try { return Integer.parseInt(dot > 0 ? v.substring(0, dot) : v); }
+        catch (NumberFormatException ex) { return -1; }
+    }
+
+    /**
+     * Align androidVersion (UA rebuilt) to the real device release.
+     * Why: template Android 13 + current Chrome is an implausible combo
+     * risk systems flag (observed: Meta signup rejected until aligned
+     * to the real Android 16). Manual edits are never overwritten by
+     * this; callers only invoke it for fresh/regenerated identities or
+     * from the explicit one-tap button in the editor.
+     */
+    public boolean alignAndroidVersion(String realVersion) {
+        if (!isValidAndroidVersion(realVersion)) return false;
+        String v = realVersion.trim();
+        if (v.equals(androidVersion)) return false;
+        androidVersion = v;
+        userAgent = buildUserAgent();
+        touch();
+        return true;
+    }
+
     public boolean alignChromeVersion(String realVersion) {
         if (!isValidChromeVersion(realVersion)) return false;
         String v = realVersion.trim();

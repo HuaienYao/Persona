@@ -204,8 +204,8 @@ public final class Strings {
                 "Created “%s” without opening it. Finish proxy/environment setup, then open it to log in.");
         put("env_choices", "环境要素（可选，不选则随机）",
                 "Environment (optional; random if unset)");
-        put("env_choices_tip", "创建时一次性定型，首次打开前就生效；地区预设成套对齐时区+语言，也可单独改时区/语言。时区语言要和代理 IP 所在地一致。",
-                "Fixed at creation, before the first page opens. A region preset aligns timezone + language; you can also override each. Keep them aligned with the proxy IP location.");
+        put("env_choices_tip", "创建时一次性定型，首次打开前就生效；地区预设成套对齐时区+语言，也可单独改时区/语言。时区语言要和代理 IP 所在地一致。安卓/Chrome 版本自动对齐真机；手动改过的值不会被自动覆盖。",
+                "Fixed at creation, before the first page opens. A region preset aligns timezone + language; you can also override each. Keep them aligned with the proxy IP location. Android/Chrome versions auto-align to this device; manual edits are never overwritten.");
         put("region_random", "地区：随机", "Region: random");
         put("device_random", "机型：随机", "Device: random");
         put("tz_optional_hint", "时区（可空，如 Asia/Tokyo）",

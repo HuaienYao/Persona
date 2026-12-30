@@ -3,7 +3,7 @@
   "environments": [{
     "bookmarks": [],
     "note": "",
-    "createdAt": 1798642972383,
+    "createdAt": 1798644277878,
     "proxy": {
       "port": 1080,
       "pass": "p",
@@ -12,29 +12,29 @@
       "type": "socks5",
       "user": "u"
     },
-    "seed": -7114134854047860466,
+    "seed": 191539528891053325,
     "identity": {
-      "screenWidth": 360,
-      "languages": "en-GB,en",
-      "timezone": "Europe/London",
-      "screenHeight": 780,
-      "dpr": 3,
-      "userAgent": "Mozilla/5.0 (Linux; Android 13; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36",
-      "language": "en-GB",
+      "screenWidth": 412,
+      "languages": "en-SG,en,zh-CN,zh",
+      "timezone": "Asia/Singapore",
+      "screenHeight": 915,
+      "dpr": 2.625,
+      "userAgent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36",
+      "language": "en-SG",
       "deviceMemory": 8,
-      "webglRenderer": "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+      "webglRenderer": "ANGLE (ARM, Mali-G710, OpenGL ES 3.2)",
       "maxTouchPoints": 5,
-      "chromeVersion": "131.0.6778.135",
+      "chromeVersion": "133.0.6943.137",
       "hardwareConcurrency": 8,
       "androidVersion": "13",
-      "webglVendor": "Google Inc. (Qualcomm)",
-      "model": "SM-S911B",
-      "brand": "samsung"
+      "webglVendor": "Google Inc. (ARM)",
+      "model": "Pixel 7",
+      "brand": "Google"
     },
     "name": "跨端样本",
     "lastUrl": "",
     "visitedDomains": [],
-    "uuid": "f9d57625-fe37-4a66-872f-62cb8e1ac075",
+    "uuid": "ac6f87f1-9b46-4648-a5c2-8d1fdd9ed0a6",
     "account": {
       "quotaUrl": "https://muse.ai/",
       "pinned": false,
@@ -44,7 +44,7 @@
       "approvalPendingAt": 0,
       "quotaTotal": -1,
       "quotaRegex": "已使用\\s*(\\d+(?:\\.\\d+)?)\\s*%",
-      "lastActiveAt": 1798642972383,
+      "lastActiveAt": 1798644277878,
       "quotaRemaining": -1,
       "homeUrl": "https://muse.ai/",
       "quotaUpdatedAt": 0,
@@ -56,9 +56,9 @@
       "group": "",
       "quotaUnit": "%"
     },
-    "updatedAt": 1798642972383
+    "updatedAt": 1798644277878
   }],
   "format": "fbrowser-export",
-  "exportedAt": 1798642972383,
+  "exportedAt": 1798644277878,
   "version": 1
 }

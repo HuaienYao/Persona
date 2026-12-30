@@ -262,13 +262,13 @@ def apply_region_preset(fp, region_id):
     return fp
 
 
-def build_android_ua(model, android_version="14", chrome_version="131.0.6778.135"):
+def build_android_ua(model, android_version="15", chrome_version="131.0.6778.135"):
     return (f"Mozilla/5.0 (Linux; Android {android_version}; {model}) "
             f"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome_version} "
             "Mobile Safari/537.36")
 
 
-def apply_device_template(fp, index, android_version="14", chrome_version=None):
+def apply_device_template(fp, index, android_version="15", chrome_version=None):
     """机型模板：品牌/机型/屏幕/DPR/CPU/内存/WebGL 成套套用，UA 重建。"""
     if not (0 <= index < len(DEVICE_TEMPLATES)):
         raise ValueError(f"机型模板下标不对: {index}")
@@ -363,7 +363,7 @@ def apply_custom_identity(profile, updates):
             model != identity.get("model", fp.get("model", ""))
             or android_version != str(identity.get("androidVersion", ""))):
         if fp.get("os") == "android" or android_version:
-            ua = build_android_ua(model, android_version or "14", chrome_version)
+            ua = build_android_ua(model, android_version or "15", chrome_version)
     if not ua:
         ua = fp.get("user_agent", "")
     # Chrome 版本改了但 UA 没手动改 -> UA 里的 Chrome/x 跟着换，
@@ -1981,7 +1981,7 @@ def cli(argv):
     cu.add_argument("--device", help="机型模板：下标或机型名，如 0 或 'Pixel 8'")
     cu.add_argument("--brand", help="品牌")
     cu.add_argument("--model", help="机型")
-    cu.add_argument("--android-version", help="安卓版本，如 14")
+    cu.add_argument("--android-version", help="安卓版本，如 15（建议与手机真机安卓版本一致，旧版本配新 Chrome 易被风控）")
     cu.add_argument("--chrome-version", help="Chrome 版本")
     cu.add_argument("--ua", help="User-Agent（留空按机型自动生成）")
     cu.add_argument("--screen", help="屏幕宽x高，如 412x915")
@@ -3455,7 +3455,7 @@ def run_gui(data_root=None, browser_path=None):
             probe = dict(fp)
             apply_device_template(
                 probe, labels.index(label),
-                android_version=vars_["android_version"].get().strip() or "14")
+                android_version=vars_["android_version"].get().strip() or "15")
             vars_["brand"].set(probe["brand"])
             vars_["model"].set(probe["model"])
             vars_["screen_width"].set(probe["screen_width"])
@@ -3475,9 +3475,9 @@ def run_gui(data_root=None, browser_path=None):
             "brand", identity.get("brand", fp.get("brand", ""))))
         add_row("机型 model", entry(
             "model", identity.get("model", fp.get("model", ""))))
-        add_row("安卓版本", entry(
+        add_row("安卓版本（建议与手机真机一致）", entry(
             "android_version",
-            identity.get("androidVersion", fp.get("android_version", ""))))
+            identity.get("androidVersion", fp.get("android_version", "")) or "15"))
         chrome_m = re.search(r"Chrome/([\d.]+)", fp.get("user_agent", ""))
         add_row("Chrome 版本", entry(
             "chrome_version",
@@ -3534,7 +3534,7 @@ def run_gui(data_root=None, browser_path=None):
                         p["fingerprint"],
                         device_template_labels().index(
                             vars_["device_preset"].get()),
-                        android_version=updates["android_version"] or "14")
+                        android_version=updates["android_version"] or "15")
                 warning = apply_custom_identity(p, updates)
             except ValueError as e:
                 messagebox.showerror("出错了", str(e), parent=win)

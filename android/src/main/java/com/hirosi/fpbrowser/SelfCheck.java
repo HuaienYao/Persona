@@ -24,6 +24,14 @@ public final class SelfCheck {
     public static String html(Env e, boolean multiProfile, String flavor,
                               String realWebViewChromeVersion,
                               String uiLang, boolean night, int accent) {
+        return html(e, multiProfile, flavor, realWebViewChromeVersion,
+                uiLang, night, accent, null);
+    }
+
+    public static String html(Env e, boolean multiProfile, String flavor,
+                              String realWebViewChromeVersion,
+                              String uiLang, boolean night, int accent,
+                              String realAndroidVersion) {
         boolean en = "en".equals(uiLang);
         String accentCss = String.format("#%06x", accent & 0xFFFFFF);
         return "<!DOCTYPE html><html><head><meta charset='utf-8'>"
@@ -105,6 +113,11 @@ public final class SelfCheck {
             + esc(realWebViewChromeVersion == null ? "未能检测" : realWebViewChromeVersion)
             + "（与环境大版本不一致时，Sec-CH-UA 请求头会露馅，"
             + "请在编辑环境里一键对齐）');"
+            + "row('" + (en ? "Environment Android version" : "环境安卓版本") + "','" + esc(e.androidVersion) + "');"
+            + "row('" + (en ? "Real device Android version" : "真机安卓版本") + "','"
+            + esc(realAndroidVersion == null ? "未能检测" : realAndroidVersion)
+            + "（与环境大版本不一致时旧系统配新 Chrome 可能被风控拒绝，"
+            + "请在编辑环境里一键对齐；导入环境不会被自动修改）');"
             + "row('" + (en ? "Environment timezone/language" : "环境设定时区/语言") + "','" + esc(e.timezone) + " / " + esc(e.language) + "（下面四项应与此一致）');"
             + "row('" + (en ? "Timezone 1 Intl resolvedOptions" : "时区① Intl resolvedOptions") + "',Intl.DateTimeFormat().resolvedOptions().timeZone"
             + "+' / '+Intl.DateTimeFormat().resolvedOptions().locale);"
