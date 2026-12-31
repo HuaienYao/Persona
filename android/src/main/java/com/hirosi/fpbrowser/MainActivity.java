@@ -132,8 +132,96 @@ public class MainActivity extends Activity {
     private TextView homeAutoApprovePill;
     private final android.os.Handler approvalHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
+    // Auth freeze: while the foreground account is in a login/signup/
+    // verification flow, ALL background activity stops — quota hidden
+    // page, approval polling/auto-click, sync poll/push/merge, pool
+    // health probes, other keep-alive pages — and the egress is never
+    // switched. The signup session gets the account exclusively; the
+    // previous fix only gated the quota fetch (and its OTP page was
+    // not even recognised), so other accounts' same-egress pages and
+    // queued force-fetches kept running through code entry.
+    private String authFreezeUuid;
+    private boolean authProbeInFlight;
+
+    private boolean authFrozen() {
+        return authFreezeUuid != null && current != null
+                && authFreezeUuid.equals(current.uuid);
+    }
+
+    private void setAuthFreeze(boolean on) {
+        if (on) {
+            if (current == null) return;
+            if (authFreezeUuid != null
+                    && authFreezeUuid.equals(current.uuid)) return;
+            authFreezeUuid = current.uuid;
+            cleanupHiddenQuota();
+            for (Map.Entry<String, WebView> en : poolViews.entrySet()) {
+                if (!en.getKey().equals(current.uuid)) {
+                    en.getValue().onPause();
+                }
+            }
+            quotaDiagLog("注册/登录流程冻结：暂停额度/审批/同步/保活后台活动，"
+                    + "当前账号独占出口");
+        } else if (authFreezeUuid != null) {
+            authFreezeUuid = null;
+            resumePoolViews();
+        }
+    }
+
+    /** Re-evaluate the freeze from the foreground page (URL + probe). */
+    private void refreshAuthFreeze() { refreshAuthFreeze(null); }
+
+    private void refreshAuthFreeze(Runnable after) {
+        if (current == null || webView == null
+                || poolViews.get(current.uuid) != webView) {
+            if (authFreezeUuid != null
+                    && (current == null
+                            || !authFreezeUuid.equals(current.uuid))) {
+                setAuthFreeze(false);
+            }
+            if (after != null) after.run();
+            return;
+        }
+        String url = webView.getUrl();
+        if (AccountLogic.isAuthFlowUrl(url)) {
+            setAuthFreeze(true);
+            if (after != null) after.run();
+            return;
+        }
+        if (!AccountLogic.isMuseUrl(url)) {
+            setAuthFreeze(false);
+            if (after != null) after.run();
+            return;
+        }
+        if (authProbeInFlight) return;
+        authProbeInFlight = true;
+        final Env env = current;
+        final WebView fg = webView;
+        fg.evaluateJavascript(AccountLogic.authFlowProbeScript(), value -> {
+            authProbeInFlight = false;
+            if (current != env || webView != fg) return;
+            setAuthFreeze("auth".equals(decodeJsString(value)));
+            if (after != null) after.run();
+        });
+    }
+
     private final Runnable approvalPoll = new Runnable() {
         @Override public void run() {
+            // Determine auth state first; background work below runs
+            // only after the probe answers, so it never races onto a
+            // just-loaded OTP page before the freeze is set.
+            refreshAuthFreeze(this::backgroundWork);
+            boolean fast = store != null && store.approvalAutoClick;
+            if (!fast && store != null) {
+                for (Env pe : store.envs) {
+                    if ("on".equals(pe.autoApprove)) { fast = true; break; }
+                }
+            }
+            approvalHandler.postDelayed(this, fast ? 1800 : 5000);
+        }
+
+        private void backgroundWork() {
+            if (authFrozen()) return;
             pollApprovalCards();
             if (current != null && webView != null && !homeVisible) {
                 probeForegroundUsage(current, webView);
@@ -145,13 +233,6 @@ public class MainActivity extends Activity {
                     && AccountLogic.isMuseAccount(current)) {
                 maybeAutoQuota(current, false, "定时检查");
             }
-            boolean fast = store != null && store.approvalAutoClick;
-            if (!fast && store != null) {
-                for (Env pe : store.envs) {
-                    if ("on".equals(pe.autoApprove)) { fast = true; break; }
-                }
-            }
-            approvalHandler.postDelayed(this, fast ? 1800 : 5000);
         }
     };
     private List<String> broadcastQueue;
@@ -369,12 +450,14 @@ public class MainActivity extends Activity {
         maybeCloudPoll();
     }
 
-    /** Foreground + same-egress background accounts run; others stay paused. */
+    /** Foreground + same-egress background accounts run; others stay paused.
+     *  During an auth freeze only the foreground account runs. */
     private void resumePoolViews() {
         for (Map.Entry<String, WebView> en : poolViews.entrySet()) {
             Env e = store.byUuid(en.getKey());
-            if (e != null && current != null
-                    && AccountLogic.canRunInBackground(e, current)) {
+            if (e == null || current == null) continue;
+            if (authFrozen() && !en.getKey().equals(current.uuid)) continue;
+            if (AccountLogic.canRunInBackground(e, current)) {
                 en.getValue().onResume();
             }
         }
@@ -2812,6 +2895,11 @@ public class MainActivity extends Activity {
     private void switchToEnv(Env env, String urlToLoad, Runnable onReady,
                              boolean forceLoad) {
         persistCurrentUrl();
+        // User explicitly switching accounts ends any auth freeze for
+        // the previous account (its flow is abandoned/paused by hand).
+        if (authFreezeUuid != null && !authFreezeUuid.equals(env.uuid)) {
+            authFreezeUuid = null;
+        }
         current = env;
         env.lastActiveAt = System.currentTimeMillis();
         store.currentUuid = env.uuid;
@@ -2840,7 +2928,8 @@ public class MainActivity extends Activity {
             } else {
                 wv.setVisibility(View.GONE);
                 Env other = store.byUuid(en.getKey());
-                if (other == null || !AccountLogic.canRunInBackground(other, env)) {
+                if (other == null || authFrozen()
+                        || !AccountLogic.canRunInBackground(other, env)) {
                     wv.stopLoading();
                     wv.onPause();
                 }
@@ -3035,6 +3124,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 pageFinished.put(env.uuid, true);
+                if (view == webView) refreshAuthFreeze();
                 if (view == webView) addressBar.setText(url);
                 recordDomain(env, url);
                 if (!AccountLogic.isSelfCheckUrl(url)) {
@@ -5579,6 +5669,7 @@ public class MainActivity extends Activity {
 
     /** Start a background check of due nodes (no-op when disabled/fresh). */
     private void maybePoolHealthCheck(boolean force) {
+        if (!force && authFrozen()) return; // auto probes wait out auth
         if (store == null || poolHealthRunning) return;
         if (!force && !store.poolHealthEnabled) return;
         List<ProxyPool.Node> due = PoolHealth.dueNodes(
@@ -7146,15 +7237,19 @@ public class MainActivity extends Activity {
             quotaQueue.add(env.uuid);
             return;
         }
-        // Auth-flow gate (automatic fetch only; manual refresh is the
-        // user's explicit call): while this account's foreground page
-        // is in a login/signup/verification flow, do NOT load muse.ai
-        // in a parallel hidden WebView of the same profile — that
-        // disturbed the Meta signup session and the final submit
-        // failed. URL markers first, then a read-only content probe
-        // for flows hiding behind a plain muse.ai path. Deferring
-        // records no attempt, so the post-signup page triggers fetch.
-        if (!force && env == current && webView != null
+        // Auth-flow gate (ALL fetches, including queued force-fetches
+        // from processQuotaQueue, which previously bypassed this gate
+        // entirely): while this account's foreground page is in a
+        // login/signup/verification flow, do NOT load muse.ai in a
+        // parallel hidden WebView of the same profile. URL markers
+        // first, then a read-only content probe for flows hiding
+        // behind a plain muse.ai path (OTP step). Deferring records
+        // no attempt, so the post-signup page triggers fetch.
+        if (authFrozen() && env == current) {
+            quotaDiagLog("跳过额度：注册/登录流程冻结中");
+            return;
+        }
+        if (env == current && webView != null
                 && poolViews.get(env.uuid) == webView) {
             if (AccountLogic.isAuthFlowUrl(webView.getUrl())) return;
             final WebView fg = webView;
@@ -7168,6 +7263,7 @@ public class MainActivity extends Activity {
                         if (hiddenQuotaView == null
                                 && hiddenQuotaEnv != env
                                 && env == current
+                                && !authFrozen()
                                 && AccountLogic.quotaFetchEgressOk(
                                         env, appliedProxyKey)) {
                             startHiddenQuotaFetch(env, reason, false);
@@ -9008,6 +9104,11 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> showCloudDownloadPreview(
                             incoming, groups, remote));
                 } else {
+                    // Auth freeze may have started while downloading:
+                    // merging can destroy/reload the foreground view,
+                    // so defer (cloudUpdatedAt untouched, retried by
+                    // the next poll after the flow ends).
+                    if (authFrozen()) return;
                     CloudSync.MergeOutcome outcome =
                             mergeCloudOnUiAndWait(incoming, groups, remote);
                     if (outcome != null && (outcome.result.added > 0
@@ -9146,6 +9247,7 @@ public class MainActivity extends Activity {
 
     /** Auto-sync pull on launch: merge only when the cloud is newer. */
     private void maybeAutoSyncPull(String reason) {
+        if (authFrozen()) return;
         if (!cloudSyncAutoEnabled()) return;
         String[] cfg = storedCloudConfig();
         if (cfg == null) return;
@@ -9160,6 +9262,7 @@ public class MainActivity extends Activity {
      * overwritten. Merge itself is per-UUID newer-wins.
      */
     private void maybeCloudPoll() {
+        if (authFrozen()) return; // auth freeze: no sync activity
         if (!activityResumed || store == null || !cloudSyncAutoEnabled()
                 || cloudSyncBusy.get()) return;
         long now = System.currentTimeMillis();
@@ -9194,6 +9297,7 @@ public class MainActivity extends Activity {
      * auto-upload per 30s, push. Manual uploads are exempt from throttling.
      */
     private void checkSyncDirtiness() {
+        if (authFrozen()) return;
         if (store == null || !cloudSyncAutoEnabled()
                 || storedCloudConfig() == null) return;
         String fp = CloudSync.localFingerprint(store.envs, store.groups, store.pool);
@@ -9218,6 +9322,7 @@ public class MainActivity extends Activity {
 
     /** Push pending changes when going to background (min 10s apart). */
     private void maybeAutoSyncPushOnPause() {
+        if (authFrozen()) return;
         if (store == null || !cloudSyncAutoEnabled()) return;
         String[] cfg = storedCloudConfig();
         if (cfg == null) return;

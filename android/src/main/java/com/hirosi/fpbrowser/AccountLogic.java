@@ -872,7 +872,9 @@ public final class AccountLogic {
                 "/sign-up", "/register", "/registration", "/auth",
                 "/oauth", "/checkpoint", "/challenge", "/verify",
                 "/verification", "/birthday", "/complete-account",
-                "/create-account", "/account-creation", "/onboarding"};
+                "/create-account", "/account-creation", "/onboarding",
+                "/otp", "/two-factor", "/2fa", "/confirm-email",
+                "/email-code", "/sms-code", "/verification-code"};
         for (String m : markers) {
             if (path.contains(m)) return true;
         }
@@ -886,13 +888,29 @@ public final class AccountLogic {
      * login wording is present, else ''. Read-only.
      */
     public static String authFlowProbeScript() {
+        // Structural signals first: the OTP step (输入验证码来注册) lives
+        // on a plain muse.ai path with no password field, so the old
+        // keyword-only probe missed it and background automation kept
+        // running through the code-entry step. Strong phrases require a
+        // form control on the page, so a chat merely discussing codes
+        // (no inputs) does not freeze automation.
         return "(function(){try{"
             + "if(document.querySelector('input[type=\"password\"]'))return 'auth';"
+            + "if(document.querySelector('input[autocomplete=\"one-time-code\"]'))return 'auth';"
+            + "if(document.querySelector('input[type=\"email\"]'))return 'auth';"
+            + "var singles=document.querySelectorAll('input[maxlength=\"1\"]');"
+            + "if(singles.length>=4)return 'auth';"
+            + "var hasForm=!!document.querySelector('input,select');"
+            + "if(!hasForm)return '';"
             + "var t=(document.body&&document.body.innerText||'').slice(0,4000);"
             + "var kw=['完成账户创建','完成帳戶建立','创建账户','建立帳戶','出生日期',"
+            + "'输入验证码','輸入驗證碼','重发验证码','重發驗證碼','记住此设备','記住此裝置',"
             + "'Complete account creation','Create your account','Date of birth',"
-            + "'アカウント作成','生年月日','계정 만들기','생년월일'];"
-            + "for(var i=0;i<kw.length;i++){if(t.indexOf(kw[i])>=0)return 'auth';}"
+            + "'verification code','enter the code','one-time code',"
+            + "'confirm your email','check your email',"
+            + "'アカウント作成','生年月日','認証コード','계정 만들기','생년월일','인증 코드'];"
+            + "var tl=t.toLowerCase();"
+            + "for(var i=0;i<kw.length;i++){if(tl.indexOf(kw[i].toLowerCase())>=0)return 'auth';}"
             + "return '';}catch(e){return '';}})()";
     }
 

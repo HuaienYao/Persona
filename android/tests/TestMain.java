@@ -520,6 +520,15 @@ public class TestMain {
                 AccountLogic.authFlowProbeScript().contains("完成账户创建")
                 && AccountLogic.authFlowProbeScript()
                         .contains("input[type="));
+        // OTP step: plain muse.ai path, recognised structurally
+        check("auth url otp", AccountLogic.isAuthFlowUrl(
+                "https://muse.ai/verification-code"));
+        check("auth probe otp markers",
+                AccountLogic.authFlowProbeScript().contains("输入验证码")
+                && AccountLogic.authFlowProbeScript()
+                        .contains("one-time-code")
+                && AccountLogic.authFlowProbeScript()
+                        .contains("maxlength"));
     }
 
     static void testGroupNoteCookie() throws Exception {
