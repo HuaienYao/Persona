@@ -425,19 +425,19 @@ public final class Strings {
         put("ip_test_tip_direct",
                 "代理字段全空时直连测本机出口（与代理类型选择无关）；填了代理/节点则只经该代理探测"
                 + "（失败绝不回退直连）。测出口 IP、IPPure 纯净度系数、"
-                + "IP 质量与 Muse 延迟，出口 IP 会被 IPPure/ip-api/"
+                + "IP 质量与目标平台延迟（默认按账号平台/主页，可手动切换），出口 IP 会被 IPPure/ip-api/"
                 + "ipwho.is/ipapi.co 看到。",
                 "With all proxy fields empty, tests this device's direct egress (whatever the type selector shows); with a "
                 + "proxy/node filled in, probes through it only (never "
                 + "falls back to direct on failure). Exit IP, IPPure "
-                + "coefficient, IP quality and Muse latency; the exit IP "
+                + "coefficient, IP quality and target-platform latency (defaults to account platform/home, switchable); the exit IP "
                 + "is visible to IPPure/ip-api/ipwho.is/ipapi.co.");
         put("ip_test_tip_proxy",
                 "只经此代理探测（绝不直连）：出口 IP、IPPure 纯净度系数、"
-                + "IP 质量与 Muse 延迟。出口 IP 会被 IPPure/ip-api/"
+                + "IP 质量与目标平台延迟（可手动切换目标）。出口 IP 会被 IPPure/ip-api/"
                 + "ipwho.is/ipapi.co 看到。",
                 "Probes through this proxy only (never direct): exit IP, "
-                + "IPPure coefficient, purity and Muse latency. The exit "
+                + "IPPure coefficient, purity and target-platform latency (target switchable). The exit "
                 + "IP is visible to IPPure/ip-api/ipwho.is/ipapi.co.");
         put("ip_paste_first", "请先粘贴代理/节点链接",
                 "Paste a proxy/node link first");
@@ -460,14 +460,14 @@ public final class Strings {
         put("ip_chain_proxy", "代理落地", "proxy");
         put("ip_chain_probe", "探测", "probe");
         put("ip_unreachable", "未连通", "unreachable");
-        put("ip_status_direct_ok", "✓ 已直连连通 Muse · 延迟 %dms",
-                "✓ Connected to Muse directly · %dms");
-        put("ip_status_proxy_ok", "✓ 已通过落地节点连通 Muse · 延迟 %dms",
-                "✓ Connected to Muse via exit node · %dms");
-        put("ip_status_direct_fail", "✗ 直连未连通 Muse：%s",
-                "✗ Muse unreachable directly: %s");
-        put("ip_status_proxy_fail", "✗ 经此代理未连通 Muse：%s",
-                "✗ Muse unreachable via this proxy: %s");
+        put("ip_status_direct_ok", "✓ 已直连连通 %s · 延迟 %dms",
+                "✓ Connected to %s directly · %dms");
+        put("ip_status_proxy_ok", "✓ 已通过落地节点连通 %s · 延迟 %dms",
+                "✓ Connected to %s via exit node · %dms");
+        put("ip_status_direct_fail", "✗ 直连未连通 %s：%s",
+                "✗ %s unreachable directly: %s");
+        put("ip_status_proxy_fail", "✗ 经此代理未连通 %s：%s",
+                "✗ %s unreachable via this proxy: %s");
         put("ip_final_exit_direct", "直连出口（本机）：%s",
                 "Direct exit (this device): %s");
         put("ip_final_exit_proxy", "最终出口：%s", "Final exit: %s");
@@ -486,7 +486,7 @@ public final class Strings {
         put("ip_stage_exit", "探测落地出口…", "Probing exit…");
         put("ip_stage_sources", "IPPure + 三源交叉验证…",
                 "IPPure + 3-source cross-check…");
-        put("ip_stage_claude", "测 Muse 延迟…", "Measuring Muse latency…");
+        put("ip_stage_target", "测 %s 延迟…", "Measuring %s latency…");
         put("ip_stage_score", "汇总质量评分…", "Scoring IP quality…");
         put("ip_purity_bar", "纯净度", "Purity");
         put("ip_risk_bar", "风险", "Risk");

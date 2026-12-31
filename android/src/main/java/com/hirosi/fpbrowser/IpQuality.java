@@ -417,7 +417,146 @@ public final class IpQuality {
         return direct ? "ip_chain_direct" : "ip_chain_proxy";
     }
 
-    /** Strings key for the Muse reachability status line. */
+    // ------------------------------------------------------------ target
+    /**
+     * Latency-probe target: the platform the exit is tested against.
+     * Used to be hard-coded to Muse, so an Outlook/custom account's
+     * probe still measured muse.ai (2026-12-31 real-device report).
+     * Now the default follows the account (platform tag / home host /
+     * clearly-non-AI name) and the form lets the user override it,
+     * including a custom domain.
+     */
+    public static class Target {
+        public final String key;    // Muse|gemini|chatgpt|outlook|custom
+        public final String label;  // shown in the chain / status line
+        public final String host;   // probed on 443 with TLS
+        public Target(String key, String label, String host) {
+            this.key = key; this.label = label; this.host = host;
+        }
+        /** "Outlook（outlook.live.com）" / just host for custom. */
+        public String display() {
+            return label.equals(host) ? host : label + "（" + host + "）";
+        }
+    }
+
+    /** {key, label, host} presets offered in the target selector. */
+    public static final String[][] TARGET_PRESETS = {
+        {"Muse", "Muse", "muse.ai"},
+        {"gemini", "Gemini", "gemini.google.com"},
+        {"chatgpt", "ChatGPT", "chatgpt.com"},
+        {"outlook", "Outlook", "outlook.live.com"},
+    };
+
+    public static Target presetTarget(String key) {
+        for (String[] p : TARGET_PRESETS) {
+            if (p[0].equals(key)) return new Target(p[0], p[1], p[2]);
+        }
+        return null;
+    }
+
+    /**
+     * Clean a user-typed custom target into a bare hostname: scheme,
+     * userinfo, port and path are stripped. Returns "" when what is
+     * left is not a plausible hostname (no dot, spaces, bad labels,
+     * non-ASCII — TLS SNI needs punycode, we don't guess it).
+     */
+    public static String sanitizeHost(String raw) {
+        String h = AccountLogic.hostOf(raw == null ? "" : raw.trim());
+        if (h.isEmpty() || h.length() > 253 || h.indexOf('.') < 0) return "";
+        for (String label : h.split("\\.", -1)) {
+            if (label.isEmpty() || label.length() > 63
+                    || label.startsWith("-") || label.endsWith("-")
+                    || !label.matches("[a-z0-9-]+")) {
+                return "";
+            }
+        }
+        return h;
+    }
+
+    /**
+     * Default target for an account form. A clearly non-AI name/home
+     * (Outlook, Gmail…) wins over a leftover Muse tag — same rule as
+     * quota hiding; then the platform preset; then the home host as a
+     * custom target; Muse only as the last resort (proxy-pool test
+     * with no account context).
+     */
+    public static Target defaultTarget(String platformTag, String homeUrl,
+                                       String name) {
+        String n = name == null ? "" : name.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\-_·:：]+", " ").trim();
+        if (n.matches("(outlook|hotmail)( 账号| 邮箱| mail| \\d+)?")) {
+            return presetTarget("outlook");
+        }
+        if (n.matches("(gmail|google mail)( 账号| 邮箱| mail| \\d+)?")) {
+            return new Target("custom", "Gmail", "mail.google.com");
+        }
+        String host = AccountLogic.hostOf(homeUrl);
+        Target byHost = targetForHost(host);
+        if (byHost != null) return byHost;
+        String tag = platformTag == null ? "" : platformTag.trim();
+        for (String[] p : TARGET_PRESETS) {
+            if (p[1].equalsIgnoreCase(tag)) return presetTarget(p[0]);
+        }
+        if (!host.isEmpty()) {
+            String clean = sanitizeHost(host);
+            if (!clean.isEmpty()) return new Target("custom", clean, clean);
+        }
+        return presetTarget("Muse");
+    }
+
+    /** Preset target for a known platform/mail host, else null. */
+    private static Target targetForHost(String host) {
+        if (host == null || host.isEmpty()) return null;
+        if (host.equals("muse.ai") || host.endsWith(".muse.ai")) {
+            return presetTarget("Muse");
+        }
+        if (host.equals("gemini.google.com")) return presetTarget("gemini");
+        if (host.equals("chatgpt.com") || host.endsWith(".chatgpt.com")
+                || host.equals("chat.openai.com")) {
+            return presetTarget("chatgpt");
+        }
+        if (host.equals("outlook.live.com") || host.equals("outlook.com")
+                || host.endsWith(".outlook.com") || host.equals("live.com")
+                || host.endsWith(".live.com") || host.equals("hotmail.com")
+                || host.endsWith(".hotmail.com")) {
+            return presetTarget("outlook");
+        }
+        if (host.equals("mail.google.com") || host.equals("gmail.com")) {
+            return new Target("custom", "Gmail", "mail.google.com");
+        }
+        return null;
+    }
+
+    /**
+     * Resolve the selector choice: "auto" (or blank) follows the
+     * account, a preset key picks that platform, "custom" uses the
+     * typed domain. Throws IllegalArgumentException with a user-facing
+     * message for an invalid custom domain — before any request runs.
+     */
+    public static Target resolveTarget(String choice, String customHost,
+                                       String platformTag, String homeUrl,
+                                       String name) {
+        String c = choice == null ? "" : choice.trim().toLowerCase(Locale.ROOT);
+        if (c.isEmpty() || c.equals("auto")) {
+            return defaultTarget(platformTag, homeUrl, name);
+        }
+        if (c.equals("custom")) {
+            String host = sanitizeHost(customHost);
+            if (host.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "测速目标域名不合法，请输入如 example.com 的域名");
+            }
+            Target known = targetForHost(host);
+            return known != null ? known : new Target("custom", host, host);
+        }
+        Target preset = presetTarget(c);
+        if (preset == null) {
+            throw new IllegalArgumentException("未知测速目标：" + choice);
+        }
+        return preset;
+    }
+
+    /** Strings key for the target reachability status line. */
     public static String statusLabelKey(boolean direct, boolean ok) {
         if (direct) return ok ? "ip_status_direct_ok" : "ip_status_direct_fail";
         return ok ? "ip_status_proxy_ok" : "ip_status_proxy_fail";
@@ -632,24 +771,35 @@ public final class IpQuality {
         try { return Long.parseLong(s.trim()); } catch (Exception e) { return -1; }
     }
 
-    /** Full probe outcome: merged quality + Muse latency. */
+    /** Full probe outcome: merged quality + target latency. */
     public static class Probe {
         public Result result;
         public boolean direct;            // true = local egress, no proxy
-        public long museMillis = -1;      // -1 = Muse unreachable
+        public Target target = presetTarget("Muse");
+        public long targetMillis = -1;    // -1 = target unreachable
+        public String targetError = "";
+        // Legacy aliases, kept in sync with targetMillis/targetError.
+        public long museMillis = -1;
         public String museError = "";
         public final List<String> sourceErrors = new ArrayList<>();
+    }
+
+    /** Probe with the default (Muse) target; see probe(ep, ms, target). */
+    public static Probe probe(Endpoint ep, int timeoutMs) throws Exception {
+        return probe(ep, timeoutMs, presetTarget("Muse"));
     }
 
     /**
      * Run the probe via ep (proxy endpoint or Endpoint.direct()):
      * IPPure + ip-api + ipwho.is + ipapi.co (one request each, failures
-     * recorded and degraded), then a Muse latency check over the same
-     * path. Throws only when every source failed.
+     * recorded and degraded), then a latency check to {@code target}
+     * over the same path. Throws only when every source failed.
      */
-    public static Probe probe(Endpoint ep, int timeoutMs) throws Exception {
+    public static Probe probe(Endpoint ep, int timeoutMs, Target target)
+            throws Exception {
         Probe p = new Probe();
         p.direct = ep.direct;
+        if (target != null) p.target = target;
         List<Info> infos = new ArrayList<>();
         int tried = 0;
         // IPPure first: its coefficient/type are the headline numbers.
@@ -698,11 +848,14 @@ public final class IpQuality {
                     + String.join("；", p.sourceErrors));
         }
         try {
-            HttpResult h = get(ep, "muse.ai", 443, true, "/", timeoutMs);
-            p.museMillis = h.millis; // any HTTP status = reachable
+            HttpResult h = get(ep, p.target.host, 443, true, "/",
+                    timeoutMs);
+            p.targetMillis = h.millis; // any HTTP status = reachable
         } catch (Exception e) {
-            p.museError = msg(e);
+            p.targetError = msg(e);
         }
+        p.museMillis = p.targetMillis;
+        p.museError = p.targetError;
         return p;
     }
 

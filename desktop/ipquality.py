@@ -34,6 +34,115 @@ import singboxcore
 DEFAULT_TIMEOUT = 10.0
 CLAUDE_HOST = "muse.ai"
 
+# 延迟探测目标：以前写死 Muse，Outlook/自定义账号也测 muse.ai
+# （2026-12-31 真机反馈）。默认按账号平台/主页/名称判定，表单可
+# 手动切换预设或填自定义域名。
+TARGET_PRESETS = [
+    {"key": "Muse", "label": "Muse", "host": "muse.ai"},
+    {"key": "gemini", "label": "Gemini", "host": "gemini.google.com"},
+    {"key": "chatgpt", "label": "ChatGPT", "host": "chatgpt.com"},
+    {"key": "outlook", "label": "Outlook", "host": "outlook.live.com"},
+]
+
+
+def preset_target(key):
+    for t in TARGET_PRESETS:
+        if t["key"] == key:
+            return dict(t)
+    return None
+
+
+def _host_of(url):
+    u = (url or "").strip().lower()
+    if "://" in u:
+        u = u.split("://", 1)[1]
+    if "@" in u:
+        u = u.rsplit("@", 1)[1]
+    for sep in "/?#:":
+        u = u.split(sep, 1)[0]
+    return u[4:] if u.startswith("www.") else u
+
+
+def sanitize_host(raw):
+    """用户填的自定义目标 -> 裸域名；不合法返回 ""（无点/空格/坏标签/
+    非 ASCII，TLS SNI 需要 punycode，不猜）。"""
+    h = _host_of(raw)
+    if not h or len(h) > 253 or "." not in h:
+        return ""
+    for label in h.split("."):
+        if (not label or len(label) > 63 or label.startswith("-")
+                or label.endswith("-")
+                or not re.fullmatch(r"[a-z0-9-]+", label)):
+            return ""
+    return h
+
+
+def _target_for_host(host):
+    if not host:
+        return None
+    if host == "muse.ai" or host.endswith(".muse.ai"):
+        return preset_target("Muse")
+    if host == "gemini.google.com":
+        return preset_target("gemini")
+    if (host == "chatgpt.com" or host.endswith(".chatgpt.com")
+            or host == "chat.openai.com"):
+        return preset_target("chatgpt")
+    if host in ("outlook.live.com", "outlook.com", "live.com",
+                "hotmail.com") or host.endswith(
+                    (".outlook.com", ".live.com", ".hotmail.com")):
+        return preset_target("outlook")
+    if host in ("mail.google.com", "gmail.com"):
+        return {"key": "custom", "label": "Gmail", "host": "mail.google.com"}
+    return None
+
+
+def default_target(platform_tag="", home_url="", name=""):
+    """账号默认测速目标：明显非 AI 的名称/主页优先于残留 Muse 标签
+    （与额度隐藏同一规则），其次平台预设，再次主页域名，兜底 Muse
+    （代理池无账号上下文时）。"""
+    n = re.sub(r"[\s\-_·:：]+", " ", (name or "").strip().lower()).strip()
+    if re.fullmatch(r"(outlook|hotmail)( 账号| 邮箱| mail| \d+)?", n):
+        return preset_target("outlook")
+    if re.fullmatch(r"(gmail|google mail)( 账号| 邮箱| mail| \d+)?", n):
+        return {"key": "custom", "label": "Gmail", "host": "mail.google.com"}
+    host = _host_of(home_url)
+    by_host = _target_for_host(host)
+    if by_host:
+        return by_host
+    tag = (platform_tag or "").strip()
+    for t in TARGET_PRESETS:
+        if t["label"].lower() == tag.lower():
+            return dict(t)
+    clean = sanitize_host(host)
+    if clean:
+        return {"key": "custom", "label": clean, "host": clean}
+    return preset_target("Muse")
+
+
+def resolve_target(choice="", custom_host="", platform_tag="",
+                   home_url="", name=""):
+    """选择器 -> 目标 dict。auto/空按账号判定；预设 key 选平台；
+    custom 用填的域名，不合法抛 ValueError（发请求前拦下）。"""
+    c = (choice or "").strip().lower()
+    if c in ("", "auto"):
+        return default_target(platform_tag, home_url, name)
+    if c == "custom":
+        host = sanitize_host(custom_host)
+        if not host:
+            raise ValueError("测速目标域名不合法，请输入如 example.com 的域名")
+        return _target_for_host(host) or {
+            "key": "custom", "label": host, "host": host}
+    preset = preset_target(c)
+    if preset is None:
+        raise ValueError(f"未知测速目标：{choice}")
+    return preset
+
+
+def target_display(target):
+    label = (target or {}).get("label") or "Muse"
+    host = (target or {}).get("host") or CLAUDE_HOST
+    return host if label == host else f"{label}（{host}）"
+
 # 数据源：ip-api 免费版只有 http（CONNECT 到 80 后明文 GET）；
 # 其余 https（CONNECT/SOCKS 到 443 后 ssl wrap）。
 SOURCES = [
@@ -444,8 +553,9 @@ def format_report(result):
         lines = [
             "模式: 直连（本机出口）",
             f"链路: 本机 → 目标（直连出口 {flag_emoji(m['country_code'])} "
-            f"{place} {m['ip'] or '未知IP'}）→ Muse 延迟 "
-            f"{_fmt_ms(result.get('claude_ms'))}",
+            f"{place} {m['ip'] or '未知IP'}）→ "
+            f"{target_display(result.get('target'))} 延迟 "
+            f"{_fmt_ms(result.get('target_ms'))}",
             f"最终出口: {m['ip'] or '未知'}（{place}，直连（本机出口））",
         ]
         if result.get("system_proxy"):
@@ -454,7 +564,8 @@ def format_report(result):
     else:
         lines = [
             f"链路: 本机 → 落地节点 {flag_emoji(m['country_code'])} {place} "
-            f"{m['ip'] or '未知IP'} → Muse 延迟 {_fmt_ms(result.get('claude_ms'))}",
+            f"{m['ip'] or '未知IP'} → {target_display(result.get('target'))} "
+            f"延迟 {_fmt_ms(result.get('target_ms'))}",
             f"最终出口: {m['ip'] or '未知'}（{place}）",
         ]
     if q["score"] is None:
@@ -659,15 +770,15 @@ def fetch_source(proxy, source, timeout=DEFAULT_TIMEOUT):
     return PARSERS[source["id"]](data), (time.monotonic() - start) * 1000
 
 
-def measure_claude_latency(proxy, timeout=DEFAULT_TIMEOUT):
-    """到 muse.ai:443 的 TCP+TLS 握手延迟 ms（直连或经代理）；
+def measure_target_latency(proxy, host, timeout=DEFAULT_TIMEOUT):
+    """到目标 host:443 的 TCP+TLS 握手延迟 ms（直连或经代理）；
     失败返回 None。"""
     start = time.monotonic()
     try:
-        sock = _connect(proxy, CLAUDE_HOST, 443, timeout)
+        sock = _connect(proxy, host, 443, timeout)
         try:
             ctx = ssl.create_default_context()
-            sock = ctx.wrap_socket(sock, server_hostname=CLAUDE_HOST)
+            sock = ctx.wrap_socket(sock, server_hostname=host)
         finally:
             sock.close()
     except (OSError, ValueError, ssl.SSLError):
@@ -675,7 +786,12 @@ def measure_claude_latency(proxy, timeout=DEFAULT_TIMEOUT):
     return (time.monotonic() - start) * 1000
 
 
-def _probe_via_proxy(proxy, timeout, fetch_fn, claude_fn, mode="proxy"):
+def measure_claude_latency(proxy, timeout=DEFAULT_TIMEOUT):
+    return measure_target_latency(proxy, CLAUDE_HOST, timeout)
+
+
+def _probe_via_proxy(proxy, timeout, fetch_fn, claude_fn, mode="proxy",
+                     target=None):
     """mode: direct（本机直连）/ proxy / node。填了代理/节点时
     mode 非 direct，失败绝不回退直连。"""
     results, errors, latencies = [], {}, {}
@@ -712,7 +828,9 @@ def _probe_via_proxy(proxy, timeout, fetch_fn, claude_fn, mode="proxy"):
             "system_proxy": bool(mode == "direct"
                                  and system_proxy_configured()),
             "merged": merged, "quality": score_quality(merged),
-            "claude_ms": claude_ms, "latencies": latencies,
+            "target": target or preset_target("Muse"),
+            "target_ms": claude_ms, "claude_ms": claude_ms,
+            "latencies": latencies,
             "sources_ok": len(results), "sources_total": len(SOURCES),
             "source_errors": [f"{k}（{v}）" for k, v in errors.items()]}
 
@@ -725,7 +843,7 @@ def _error_text(err):
 
 
 def probe(text, timeout=DEFAULT_TIMEOUT, core_finder=None,
-          fetch_fn=None, claude_fn=None):
+          fetch_fn=None, claude_fn=None, target=None):
     """测速查 IP 主入口：text 为表单代理/节点文本。
 
     空文本 = 直连，测本机出口（结果 mode="direct"，报告标注
@@ -733,22 +851,26 @@ def probe(text, timeout=DEFAULT_TIMEOUT, core_finder=None,
     绝不回退直连。节点需 sing-box core，缺失抛 CoreMissingError
     提示下载（不静默下载）；全部数据源失败抛 ValueError，
     文案区分直连/代理。fetch_fn/claude_fn 可注入便于测试。"""
-    target = parse_proxy_link(text)
+    parsed = parse_proxy_link(text)
     fetch_fn = fetch_fn or fetch_source
-    claude_fn = claude_fn or measure_claude_latency
-    if target["kind"] == "direct":
-        return _probe_via_proxy(target, timeout, fetch_fn, claude_fn,
-                                mode="direct")
-    if target["kind"] == "proxy":
-        return _probe_via_proxy(target, timeout, fetch_fn, claude_fn,
-                                mode="proxy")
+    probe_target = target or preset_target("Muse")
+    if claude_fn is None:
+        host = probe_target["host"]
+        claude_fn = lambda proxy, timeout: measure_target_latency(
+            proxy, host, timeout)
+    if parsed["kind"] == "direct":
+        return _probe_via_proxy(parsed, timeout, fetch_fn, claude_fn,
+                                mode="direct", target=probe_target)
+    if parsed["kind"] == "proxy":
+        return _probe_via_proxy(parsed, timeout, fetch_fn, claude_fn,
+                                mode="proxy", target=probe_target)
     # 节点：临时 sing-box 本地 SOCKS
     core = (core_finder or singboxcore.find_core)()
     if not core:
         raise CoreMissingError(
             "节点测速需要 sing-box 核心，本机还没装。请先点主界面的"
             "「下载 sing-box 核心」按钮下载（不会自动静默下载），再重新测速。")
-    link = target["link"]
+    link = parsed["link"]
     outbound = (nodeparse.parse_singbox_json(link) if link.startswith("{")
                 else nodeparse.parse_link(link))
     port = singboxcore.pick_free_port()
@@ -760,6 +882,6 @@ def probe(text, timeout=DEFAULT_TIMEOUT, core_finder=None,
             local = {"kind": "proxy", "scheme": "socks5", "host": "127.0.0.1",
                      "port": port, "username": "", "password": ""}
             return _probe_via_proxy(local, timeout, fetch_fn, claude_fn,
-                                    mode="node")
+                                    mode="node", target=probe_target)
         finally:
             proc.stop()

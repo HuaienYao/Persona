@@ -1555,12 +1555,59 @@ public class TestMain {
         eq("chain direct zh", Strings.t("zh", "ip_chain_direct"), "直连");
         eq("chain proxy zh", Strings.t("zh", "ip_chain_proxy"), "代理落地");
         check("direct status format zh",
-                Strings.tf("zh", "ip_status_direct_ok", 123).contains("123ms")
-                && Strings.tf("zh", "ip_status_direct_ok", 123)
-                        .contains("直连"));
+                Strings.tf("zh", "ip_status_direct_ok",
+                        "Outlook（outlook.live.com）", 123)
+                        .contains("123ms")
+                && Strings.tf("zh", "ip_status_direct_ok",
+                        "Outlook（outlook.live.com）", 123)
+                        .contains("Outlook"));
         check("direct status format en",
-                Strings.tf("en", "ip_status_direct_ok", 123)
+                Strings.tf("en", "ip_status_direct_ok", "Outlook", 123)
                         .contains("directly"));
+        // speed-test target: default follows account, manual override,
+        // custom domain validated (was hard-coded Muse)
+        eq("target gemini platform",
+                IpQuality.defaultTarget("Gemini", "", "").host,
+                "gemini.google.com");
+        eq("target chatgpt platform",
+                IpQuality.defaultTarget("ChatGPT", "", "").host,
+                "chatgpt.com");
+        eq("target outlook name beats Muse tag",
+                IpQuality.defaultTarget("Muse", "https://muse.ai/",
+                        "Outlook").host,
+                "outlook.live.com");
+        eq("target outlook home beats Muse tag",
+                IpQuality.defaultTarget("Muse",
+                        "https://outlook.live.com/mail/", "x").key,
+                "outlook");
+        eq("target custom home host",
+                IpQuality.defaultTarget("", "https://example.org/app",
+                        "x").host,
+                "example.org");
+        eq("target Muse name mentioning outlook safe",
+                IpQuality.defaultTarget("Muse", "https://muse.ai/",
+                        "Outlook注册的Claude").key,
+                "Muse");
+        eq("target pool fallback Muse",
+                IpQuality.defaultTarget("", "", "").host, "muse.ai");
+        eq("target manual outlook",
+                IpQuality.resolveTarget("outlook", "", "Muse", "", "")
+                        .host,
+                "outlook.live.com");
+        eq("target manual custom cleaned",
+                IpQuality.resolveTarget("custom",
+                        "https://Foo.Bar:8443/x", "", "", "").host,
+                "foo.bar");
+        for (String bad : new String[]{"", "bad host", "nodot",
+                "-bad.com"}) {
+            boolean threw = false;
+            try {
+                IpQuality.resolveTarget("custom", bad, "", "", "");
+            } catch (IllegalArgumentException ex) {
+                threw = true;
+            }
+            check("target custom invalid <" + bad + ">", threw);
+        }
         check("direct tip no-fallback zh",
                 Strings.t("zh", "ip_test_tip_direct").contains("绝不回退直连"));
         check("direct tip no-fallback en",

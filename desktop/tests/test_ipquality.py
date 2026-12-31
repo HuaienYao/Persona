@@ -282,7 +282,7 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(result["quality"]["score"], 100)
         report = ipquality.format_report(result)
         self.assertIn("🇯🇵", report)
-        self.assertIn("Muse 延迟 88ms", report)
+        self.assertIn("Muse（muse.ai） 延迟 88ms", report)
         self.assertIn("纯净度评分: 100/100", report)
         self.assertIn("数据源: 成功 2/4", report)
 
@@ -319,7 +319,7 @@ class ProbeTest(unittest.TestCase):
         report = ipquality.format_report(result)
         self.assertIn("直连（本机出口）", report)
         self.assertIn("链路: 本机 → 目标", report)
-        self.assertIn("Muse 延迟 42ms", report)
+        self.assertIn("Muse（muse.ai） 延迟 42ms", report)
         self.assertIn("IPPure 系数: 2", report)
         self.assertNotIn("落地节点", report)
 
@@ -447,3 +447,51 @@ class ProbeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TargetTest(unittest.TestCase):
+    def test_default_by_platform(self):
+        self.assertEqual(
+            ipquality.default_target("Gemini")["host"],
+            "gemini.google.com")
+        self.assertEqual(
+            ipquality.default_target("ChatGPT")["host"], "chatgpt.com")
+        self.assertEqual(ipquality.default_target()["host"], "muse.ai")
+
+    def test_outlook_name_beats_leftover_claude_tag(self):
+        t = ipquality.default_target("Muse", "https://muse.ai/",
+                                     "Outlook")
+        self.assertEqual(t, {"key": "outlook", "label": "Outlook",
+                             "host": "outlook.live.com"})
+
+    def test_default_by_home_host(self):
+        self.assertEqual(ipquality.default_target(
+            "Muse", "https://outlook.live.com/mail/")["key"], "outlook")
+        t = ipquality.default_target("", "https://example.org/app")
+        self.assertEqual((t["key"], t["host"]), ("custom", "example.org"))
+        # Muse 账号只是名字提到 Outlook 不误伤
+        self.assertEqual(ipquality.default_target(
+            "Muse", "https://muse.ai/", "Outlook注册的Claude")["key"],
+            "Muse")
+
+    def test_resolve_manual_and_custom(self):
+        self.assertEqual(ipquality.resolve_target(
+            "outlook", "", "Muse")["host"], "outlook.live.com")
+        t = ipquality.resolve_target("custom", "https://Foo.Bar:8443/x")
+        self.assertEqual(t["host"], "foo.bar")
+        for bad in ("", "bad host", "nodot", "-bad.com", "例子.com"):
+            with self.assertRaises(ValueError):
+                ipquality.resolve_target("custom", bad)
+        with self.assertRaises(ValueError):
+            ipquality.resolve_target("nope")
+
+    def test_probe_target_in_result_and_report(self):
+        result = ipquality.probe(
+            "", fetch_fn=ProbeTest()._fetch_ok,
+            claude_fn=lambda proxy, timeout: 55.0,
+            target=ipquality.preset_target("outlook"))
+        self.assertEqual(result["target"]["host"], "outlook.live.com")
+        self.assertEqual(result["target_ms"], 55.0)
+        report = ipquality.format_report(result)
+        self.assertIn("Outlook（outlook.live.com） 延迟 55ms", report)
+        self.assertNotIn("Muse", report)

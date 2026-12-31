@@ -99,19 +99,24 @@ class WebUITest(unittest.TestCase):
                        "is_residential": True, "is_broadcast": False})
         fake = {"mode": "direct", "direct": True, "merged": merged,
                 "quality": ipquality.score_quality(merged),
-                "claude_ms": 42.0, "latencies": {}, "sources_ok": 2,
+                "target": {"key": "outlook", "label": "Outlook",
+                           "host": "outlook.live.com"},
+                "target_ms": 42.0, "claude_ms": 42.0,
+                "latencies": {}, "sources_ok": 2,
                 "sources_total": 4, "source_errors": []}
         orig = webui.ipquality.probe
-        webui.ipquality.probe = lambda text: fake
+        webui.ipquality.probe = lambda text, target=None: fake
         try:
             d = self.ui.act_ip_check({"proxy": "",
                                       "timezone": "America/New_York",
-                                      "language": "en-US"})
+                                      "language": "en-US",
+                                      "platform": "Muse", "name": "Outlook"})
         finally:
             webui.ipquality.probe = orig
         self.assertTrue(d["direct"])
         self.assertEqual(d["mode"], "direct")
         self.assertIn("直连（本机出口）", d["report"])
+        self.assertIn("Outlook（outlook.live.com）", d["report"])
         self.assertIn("不一致", d["warning"])
         self.assertEqual(d["suggested_region"], "jp")
         self.assertEqual(d["suggested_preset"]["timezone"], "Asia/Tokyo")
@@ -120,7 +125,7 @@ class WebUITest(unittest.TestCase):
     def test_ip_check_direct_failure_wording(self):
         orig = webui.ipquality.probe
 
-        def boom(text):
+        def boom(text, target=None):
             raise ValueError("直连测速失败，全部数据源都连不上"
                              "（本机直连出口连不上数据源，请检查本机网络）。")
         webui.ipquality.probe = boom

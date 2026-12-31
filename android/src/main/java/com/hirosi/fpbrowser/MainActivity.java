@@ -3065,7 +3065,13 @@ public class MainActivity extends Activity {
             return probe;
         }, idx -> regionSpinner.setSelection(idx + 1),
                 () -> new String[]{tzInput.getText().toString(),
-                        langInput.getText().toString()}, true));
+                        langInput.getText().toString()}, true,
+                () -> new String[]{
+                        picker.selected < 3 ? platforms[picker.selected] : "",
+                        picker.selected < 3
+                                ? AccountLogic.PLATFORM_PRESETS[picker.selected][1]
+                                : "",
+                        nameInput.getText().toString()}));
         layout.addView(label(t("cookie_import_optional")));
         layout.addView(cookieInput);
         layout.addView(cookieDomainInput);
@@ -3758,7 +3764,10 @@ public class MainActivity extends Activity {
             return probe;
         }, idx -> regionSpinner.setSelection(idx + 1),
                 () -> new String[]{tzInput.getText().toString(),
-                        langInput.getText().toString()}, true));
+                        langInput.getText().toString()}, true,
+                () -> new String[]{platformInput.getText().toString(),
+                        homeInput.getText().toString(),
+                        nameInput.getText().toString()}));
         layout.setPadding(dp(2), dp(2), dp(2), dp(8));
         showFormSheet(tf("edit_env_title", e.name), e.summary(),
                 layout, true, t("save"), cAccent(), () -> {
@@ -3935,7 +3944,10 @@ public class MainActivity extends Activity {
             java.util.function.Supplier<Env> probeEnv,
             java.util.function.IntConsumer applyRegion,
             java.util.function.Supplier<String[]> currentTzLang) {
-        return proxyTestView(probeEnv, applyRegion, currentTzLang, false);
+        // Proxy-pool node test: no account context, target defaults to
+        // Muse but stays switchable in the selector below.
+        return proxyTestView(probeEnv, applyRegion, currentTzLang, false,
+                () -> new String[]{"", "", ""});
     }
 
     /**
@@ -3953,7 +3965,8 @@ public class MainActivity extends Activity {
             java.util.function.Supplier<Env> probeEnv,
             java.util.function.IntConsumer applyRegion,
             java.util.function.Supplier<String[]> currentTzLang,
-            boolean allowDirect) {
+            boolean allowDirect,
+            java.util.function.Supplier<String[]> accountInfo) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
@@ -3967,6 +3980,40 @@ public class MainActivity extends Activity {
         LinearLayout resultBox = new LinearLayout(this);
         resultBox.setOrientation(LinearLayout.VERTICAL);
         resultBox.setVisibility(View.GONE);
+        // Latency target: auto follows the account platform/home/name
+        // (Outlook account -> outlook.live.com, custom -> home host);
+        // the user can pin a platform or type a custom domain.
+        final String[] targetChoices = {"auto", "Muse", "gemini",
+                "chatgpt", "outlook", "custom"};
+        Spinner targetSpinner = new Spinner(this);
+        targetSpinner.setAdapter(themedAdapter(en()
+                ? new String[]{"Auto (by account platform/home)",
+                        "Muse · muse.ai", "Gemini · gemini.google.com",
+                        "ChatGPT · chatgpt.com",
+                        "Outlook · outlook.live.com", "Custom domain…"}
+                : new String[]{"自动（按账号平台/主页）",
+                        "Muse · muse.ai", "Gemini · gemini.google.com",
+                        "ChatGPT · chatgpt.com",
+                        "Outlook · outlook.live.com", "自定义域名…"}));
+        EditText targetCustomInput = textField(en()
+                ? "Custom target domain (e.g. example.com)"
+                : "自定义测速域名（如 example.com）", "");
+        targetCustomInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        targetCustomInput.setVisibility(View.GONE);
+        targetSpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p,
+                            View v, int pos, long id) {
+                        targetCustomInput.setVisibility(
+                                pos == targetChoices.length - 1
+                                        ? View.VISIBLE : View.GONE);
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+        box.addView(label(en() ? "Speed-test target" : "测速目标"));
+        box.addView(styledSpinner(targetSpinner));
+        box.addView(targetCustomInput);
         box.addView(testBtn);
         box.addView(tipText(t(allowDirect
                 ? "ip_test_tip_direct" : "ip_test_tip_proxy")));
@@ -3981,6 +4028,18 @@ public class MainActivity extends Activity {
                 return;
             }
             final boolean direct = mode == IpQuality.MODE_DIRECT;
+            String[] acct = accountInfo.get();
+            final IpQuality.Target target;
+            try {
+                target = IpQuality.resolveTarget(
+                        targetChoices[targetSpinner
+                                .getSelectedItemPosition()],
+                        targetCustomInput.getText().toString(),
+                        acct[0], acct[1], acct[2]);
+            } catch (IllegalArgumentException ex) {
+                toast(ex.getMessage());
+                return;
+            }
             running[0] = true;
             testBtn.setEnabled(false);
             testBtn.setText(t("ip_testing"));
@@ -3988,7 +4047,7 @@ public class MainActivity extends Activity {
             resultBox.setVisibility(View.VISIBLE);
             resultBox.removeAllViews();
             final List<Animator> probeAnims = new ArrayList<>();
-            resultBox.addView(ipLoadingCard(direct, probeAnims, running));
+            resultBox.addView(ipLoadingCard(direct, target, probeAnims, running));
             // Bring the loading animation into view: the result card sits
             // below the fold in the tall new/edit sheets, so without this
             // the user has to scroll down by hand to see it.
@@ -4043,7 +4102,7 @@ public class MainActivity extends Activity {
                             throw new IllegalStateException(
                                     "未知代理类型：" + probe.proxyType);
                     }
-                    result = IpQuality.probe(ep, 10000);
+                    result = IpQuality.probe(ep, 10000, target);
                 } catch (Exception e) {
                     error = e.getMessage() == null
                             ? e.getClass().getSimpleName() : e.getMessage();
@@ -4336,6 +4395,7 @@ public class MainActivity extends Activity {
      * detach also cancels. Static when system animation scale is 0.
      */
     private LinearLayout ipLoadingCard(boolean direct,
+                                       IpQuality.Target target,
                                        List<Animator> bag,
                                        boolean[] running) {
         LinearLayout card = new LinearLayout(this);
@@ -4371,7 +4431,7 @@ public class MainActivity extends Activity {
         LinearLayout n1 = chainNode("◎",
                 t(direct ? "ip_direct_exit" : "ip_exit_node"),
                 t("ip_probing_short"), 0xFF2E9E5B);
-        LinearLayout n2 = chainNode("●", "Muse",
+        LinearLayout n2 = chainNode("●", target.label,
                 t("ip_waiting"), cAccent());
         TextView a0 = chainArrow(t(IpQuality.chainArrowLabelKey(direct)));
         TextView a1 = chainArrow(t("ip_chain_probe"));
@@ -4394,9 +4454,11 @@ public class MainActivity extends Activity {
         stageRow.setLayoutParams(stageLp);
         final String[] stages = direct
                 ? new String[]{t("ip_stage_direct"), t("ip_stage_sources"),
-                        t("ip_stage_claude"), t("ip_stage_score")}
+                        tf("ip_stage_target", target.label),
+                        t("ip_stage_score")}
                 : new String[]{t("ip_stage_link"), t("ip_stage_exit"),
-                        t("ip_stage_sources"), t("ip_stage_claude"),
+                        t("ip_stage_sources"),
+                        tf("ip_stage_target", target.label),
                         t("ip_stage_score")};
         TextView stage = text(stages[0], 12, cMuted(), true);
         stageRow.addView(stage, new LinearLayout.LayoutParams(
@@ -4601,10 +4663,10 @@ public class MainActivity extends Activity {
         LinearLayout node1 = chainNode(flag.isEmpty() ? "◎" : flag,
                 t(IpQuality.exitNodeLabelKey(p.direct)), place, 0xFF2E9E5B);
         TextView arrow1 = chainArrow(t("ip_chain_probe"));
-        LinearLayout node2 = chainNode("●", "Muse",
-                p.museMillis >= 0 ? p.museMillis + "ms"
+        LinearLayout node2 = chainNode("●", p.target.label,
+                p.targetMillis >= 0 ? p.targetMillis + "ms"
                         : t("ip_unreachable"),
-                p.museMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D);
+                p.targetMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D);
         chain.addView(node0);
         chain.addView(arrow0);
         chain.addView(node1);
@@ -4616,15 +4678,17 @@ public class MainActivity extends Activity {
         popIn(node1, 220);
         fadeUp(arrow1, 330);
         popIn(node2, 380);
-        if (p.museMillis >= 0) {
+        if (p.targetMillis >= 0) {
             countUp((TextView) node2.getChildAt(2),
-                    p.museMillis, "ms", 520);
+                    p.targetMillis, "ms", 520);
         }
 
-        TextView status = text(p.museMillis >= 0
-                ? tf(IpQuality.statusLabelKey(p.direct, true), p.museMillis)
-                : tf(IpQuality.statusLabelKey(p.direct, false), p.museError),
-                13, p.museMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D, true);
+        TextView status = text(p.targetMillis >= 0
+                ? tf(IpQuality.statusLabelKey(p.direct, true),
+                        p.target.display(), p.targetMillis)
+                : tf(IpQuality.statusLabelKey(p.direct, false),
+                        p.target.display(), p.targetError),
+                13, p.targetMillis >= 0 ? 0xFF2E9E5B : 0xFFE5484D, true);
         status.setPadding(0, dp(10), 0, 0);
         card.addView(status);
         fadeUp(status, 430);

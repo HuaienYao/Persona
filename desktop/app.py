@@ -2672,6 +2672,15 @@ def run_gui_tk(data_root=None, browser_path=None):
     pool_choice_var = tk.StringVar(value="（手填 / 不选）")
     ip_result_var = tk.StringVar()
     ip_check_state = {"running": False, "suggested_region": None}
+    # 测速目标选择（自动按账号平台/主页，可手动切平台/自定义域名）
+    IP_TARGET_LABELS = ["自动（按账号平台/主页）", "Muse · muse.ai",
+                        "Gemini · gemini.google.com",
+                        "ChatGPT · chatgpt.com",
+                        "Outlook · outlook.live.com", "自定义域名…"]
+    IP_TARGET_CHOICES = ["auto", "Muse", "gemini", "chatgpt",
+                         "outlook", "custom"]
+    ip_target_var = tk.StringVar(value=IP_TARGET_LABELS[0])
+    ip_target_custom_var = tk.StringVar()
     url_var = tk.StringVar()
     platform_var = tk.StringVar(value=DEFAULT_PLATFORM)
     home_var = tk.StringVar(value=PLATFORM_PRESETS[DEFAULT_PLATFORM])
@@ -2756,6 +2765,12 @@ def run_gui_tk(data_root=None, browser_path=None):
     ]
     # 测速查 IP：按钮+结果区紧跟代理输入框下方（v0.5.3）
     ip_check_frame = ttk.Frame(form)
+    ttk.Label(ip_check_frame, text="测速目标").pack(side="left")
+    ttk.Combobox(ip_check_frame, textvariable=ip_target_var,
+                 values=IP_TARGET_LABELS, state="readonly",
+                 width=24).pack(side="left", padx=(4, 6))
+    ttk.Entry(ip_check_frame, textvariable=ip_target_custom_var,
+              width=18).pack(side="left", padx=(0, 6))
     ip_check_btn = reg(ttk.Button(ip_check_frame), "btn_ip_speed")
     ip_check_btn.pack(side="left")
     apply_region_btn = reg(ttk.Button(ip_check_frame), "btn_apply_region")
@@ -2809,7 +2824,7 @@ def run_gui_tk(data_root=None, browser_path=None):
     refresh_pool_choices()
 
     # ---- 测速查 IP（留空直连测本机出口；填代理只走代理，失败不回退直连） ----
-    def start_ip_check(text, set_result, set_busy):
+    def start_ip_check(text, set_result, set_busy, target=None):
         """text 为代理/节点文本，空 = 直连（本机出口）。
         set_result(text, suggested_region|None)，set_busy(bool)。
         解析错误立即报错，不发任何请求。代理池测速传节点 link（非空）。"""
@@ -2826,7 +2841,7 @@ def run_gui_tk(data_root=None, browser_path=None):
 
         def work():
             try:
-                result = ipquality.probe(text, timeout=10)
+                result = ipquality.probe(text, timeout=10, target=target)
             except Exception as e:  # 文案已区分直连/代理，代理失败不回退直连
                 label = "直连测速失败" if direct else "测速失败"
                 root.after(0, finish, f"{label}：{e}", None)
@@ -2861,7 +2876,17 @@ def run_gui_tk(data_root=None, browser_path=None):
             ip_check_state["running"] = busy
             ip_check_btn.configure(state="disabled" if busy else "normal")
 
-        start_ip_check(proxy_var.get().strip(), set_result, set_busy)
+        try:
+            choice = IP_TARGET_CHOICES[
+                IP_TARGET_LABELS.index(ip_target_var.get())]
+            target = ipquality.resolve_target(
+                choice, ip_target_custom_var.get(), platform_var.get(),
+                home_var.get(), name_var.get())
+        except (ValueError, IndexError) as e:
+            set_result(f"⚠ {e}", None)
+            return
+        start_ip_check(proxy_var.get().strip(), set_result, set_busy,
+                       target=target)
 
     def apply_suggested_region():
         region = REGION_BY_ID.get(ip_check_state["suggested_region"] or "")
@@ -4127,6 +4152,16 @@ def run_gui_tk(data_root=None, browser_path=None):
         pool_result_var = tk.StringVar()
         ttk.Label(right_p, textvariable=pool_result_var, wraplength=640,
                   justify="left").pack(anchor="w")
+        pool_target_var = tk.StringVar(value=IP_TARGET_LABELS[0])
+        pool_target_custom_var = tk.StringVar()
+        target_row = ttk.Frame(right_p)
+        target_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(target_row, text="测速目标").pack(side="left")
+        ttk.Combobox(target_row, textvariable=pool_target_var,
+                     values=IP_TARGET_LABELS, state="readonly",
+                     width=24).pack(side="left", padx=(4, 6))
+        ttk.Entry(target_row, textvariable=pool_target_custom_var,
+                  width=18).pack(side="left")
         displayed_nodes = []
 
         def selected_node():
@@ -4352,7 +4387,16 @@ def run_gui_tk(data_root=None, browser_path=None):
             def set_result(text_out, _suggested):
                 pool_result_var.set(f"「{node['name']}」\n{text_out}")
 
-            start_ip_check(node["link"], set_result, lambda _busy: None)
+            try:
+                choice = IP_TARGET_CHOICES[
+                    IP_TARGET_LABELS.index(pool_target_var.get())]
+                target = ipquality.resolve_target(
+                    choice, pool_target_custom_var.get())
+            except (ValueError, IndexError) as e:
+                pool_result_var.set(f"⚠ {e}")
+                return
+            start_ip_check(node["link"], set_result, lambda _busy: None,
+                           target=target)
 
         def delete_node():
             node = selected_node()

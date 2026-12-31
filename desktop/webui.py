@@ -434,7 +434,10 @@ class WebUI:
         # 代理留空 = 直连测本机出口；填了代理/节点只走代理，失败不回退直连。
         # 代理池测速传的是节点 link（非空），语义不变。
         text = (v.get("proxy") or "").strip()
-        result = ipquality.probe(text)
+        target = ipquality.resolve_target(
+            v.get("target_choice"), v.get("target_custom"),
+            v.get("platform"), v.get("home_url"), v.get("name"))
+        result = ipquality.probe(text, target=target)
         out = {"result": result, "report": ipquality.format_report(result),
                "mode": result.get("mode"), "direct": bool(result.get("direct")),
                "warning": None, "suggested_region": None,
@@ -1469,6 +1472,14 @@ function openAccount(id){const p=id?S.profiles.find(x=>x.id===id):null;
  <textarea id="f-proxy" rows="2" placeholder="粘贴代理或节点链接；留空 = 直连（测本机出口）">${esc(p?.proxy_text||"")}</textarea>
  ${S.pool.nodes.length?`<label>从代理池选择</label><select onchange="if(this.value)document.getElementById('f-proxy').value=this.value">
  <option value="">— 选择节点 —</option>${S.pool.nodes.map(n=>`<option value="${esc(n.link)}">${esc(n.name||n.link.slice(0,40))}</option>`).join("")}</select>`:""}
+ <label>测速目标</label><select id="f-ip-target" onchange="document.getElementById('f-ip-target-custom').style.display=this.value==='custom'?'':'none'">
+ <option value="auto">自动（按账号平台/主页）</option>
+ <option value="Muse">Muse · muse.ai</option>
+ <option value="gemini">Gemini · gemini.google.com</option>
+ <option value="chatgpt">ChatGPT · chatgpt.com</option>
+ <option value="outlook">Outlook · outlook.live.com</option>
+ <option value="custom">自定义域名…</option></select>
+ <input id="f-ip-target-custom" placeholder="自定义测速域名（如 example.com）" style="display:none;margin-top:6px">
  <div class="sacts" style="margin-top:12px"><button class="btn" onclick="ipCheck('f-proxy','ip-result',this)">⚡ 测速查 IP</button></div>
  <div class="small" style="margin-top:6px">代理留空测速 = 直连测本机出口（质量卡标注「直连（本机出口）」）；填了代理/节点只走代理，失败不回退直连。</div>
  <div id="ip-result"></div>
@@ -1518,7 +1529,7 @@ function animateIpCard(box){box.querySelectorAll("[data-count]").forEach(countUp
 function flagEmoji(cc){cc=(cc||"").trim().toUpperCase();
  if(cc.length!==2)return"🌐";
  return String.fromCodePoint(...[...cc].map(c=>0x1F1E6+c.charCodeAt(0)-65));}
-function chainHTML(midTitle,midSub,midIcon,claudeSub,claudeBad,direct){
+function chainHTML(midTitle,midSub,midIcon,claudeSub,claudeBad,direct,targetLabel){
  return `<div class="ip-chain">
  <div class="chain-node" style="--i:0"><div class="chain-ico">⌘</div>
  <div class="chain-title">本机</div><div class="chain-sub">当前设备</div></div>
@@ -1527,14 +1538,15 @@ function chainHTML(midTitle,midSub,midIcon,claudeSub,claudeBad,direct){
  <div class="chain-title">${midTitle}</div><div class="chain-sub">${midSub}</div></div>
  <div class="chain-link l2"><span>探测</span></div>
  <div class="chain-node" style="--i:2"><div class="chain-ico${claudeBad?" bad":" exit"}">●</div>
- <div class="chain-title">Muse</div><div class="chain-sub">${claudeSub}</div></div></div>`;}
-function startIpLoading(outEl,direct){
- const stages=direct?["直连探测本机出口…","IPPure + 三源交叉验证…","测 Muse 延迟…","汇总质量评分…"]
-  :["经代理建立链路…","探测落地出口…","IPPure + 三源交叉验证…","测 Muse 延迟…","汇总质量评分…"];
+ <div class="chain-title">${esc(targetLabel||"Muse")}</div><div class="chain-sub">${claudeSub}</div></div></div>`;}
+function startIpLoading(outEl,direct,targetLabel){
+ const tl=targetLabel||"Muse";
+ const stages=direct?["直连探测本机出口…","IPPure + 三源交叉验证…",`测 ${tl} 延迟…`,"汇总质量评分…"]
+  :["经代理建立链路…","探测落地出口…","IPPure + 三源交叉验证…",`测 ${tl} 延迟…`,"汇总质量评分…"];
  outEl.innerHTML=`<div class="ip-wrap"><div class="ipcard ip-loading">
  <div class="ip-head"><span class="ip-badge${direct?" direct":""}">${direct?"直连（本机出口）":"代理出口"}</span>
  <span class="ip-addr">${direct?"未经代理，测本机出口":"只走代理，失败不回退直连"}</span></div>
- ${chainHTML(direct?"直连出口":"落地节点","探测中…","◎","等待…",false,direct)}
+ ${chainHTML(direct?"直连出口":"落地节点","探测中…","◎","等待…",false,direct,tl)}
  <div class="ip-stage"><span class="ip-stage-text">${stages[0]}</span>
  <span>已用 <b class="ip-elapsed">0.0s</b></span></div>
  <div class="scan"><i></i></div>
@@ -1558,7 +1570,9 @@ function ipResultHTML(d){
  const fraud=m.fraud_score;
  const place=[m.country,m.city].filter(Boolean).join(" · ")||"未知地区";
  const flag=flagEmoji(m.country_code);
- const ms=r.claude_ms;
+ const ms=r.target_ms??r.claude_ms;
+ const tgt=r.target||{label:"Muse",host:"muse.ai"};
+ const tgtDisp=tgt.label===tgt.host?tgt.host:`${tgt.label}（${tgt.host}）`;
  const scoreCol=score==null?"var(--muted)":score>=75?"var(--ok)":score>=55?"var(--warn)":"var(--danger)";
  const fraudCol=fraud==null?"var(--muted)":fraud<=25?"var(--ok)":fraud<60?"var(--warn)":"var(--danger)";
  const ringOff=score==null?226.2:226.2*(1-Math.max(0,Math.min(100,score))/100);
@@ -1572,8 +1586,8 @@ function ipResultHTML(d){
  tags.push(flagTag(f.hosting,"✓ 非机房托管","✗ 机房托管","机房未知"));
  if(risk!=null)tags.push([`风险评估 ${risk}/100`,risk<=25?"good":risk>=60?"bad":"warn"]);
  const claudeSub=ms==null?"未连通":`<span data-count="${Math.round(ms)}" data-suffix="ms">0ms</span>`;
- const status=ms==null?`<div class="ip-status bad">✗ 未连通 Muse（出口已测得，延迟超时/失败）</div>`
-  :`<div class="ip-status">✓ 已${isDirect?"直连":"通过落地节点"}连通 Muse · 延迟 <span data-count="${Math.round(ms)}" data-suffix="ms">0ms</span></div>`;
+ const status=ms==null?`<div class="ip-status bad">✗ 未连通 ${esc(tgtDisp)}（出口已测得，延迟超时/失败）</div>`
+  :`<div class="ip-status">✓ 已${isDirect?"直连":"通过落地节点"}连通 ${esc(tgtDisp)} · 延迟 <span data-count="${Math.round(ms)}" data-suffix="ms">0ms</span></div>`;
  const ippure=fraud==null
   ?`<div class="ippure"><span class="lab">IPPure 系数</span><span class="ippure-na">暂不可用</span>
     <span class="hint">数据源未返回，不编造</span></div>`
@@ -1590,7 +1604,7 @@ function ipResultHTML(d){
  <div class="ip-head"><span class="ip-badge${isDirect?" direct":""}">${isDirect?"直连（本机出口）":r.mode==="node"?"节点出口":"代理出口"}</span>
  <span class="ip-place"><span class="flag">${flag}</span>${esc(place)}</span>
  <span class="ip-addr">${esc(m.ip||"未知IP")}</span></div>
- ${chainHTML(isDirect?"直连出口":"落地节点",esc(place),flag,claudeSub,ms==null,isDirect)}
+ ${chainHTML(isDirect?"直连出口":"落地节点",esc(place),flag,claudeSub,ms==null,isDirect,tgt.label)}
  ${status}
  <div class="ip-quality"><div class="ring-wrap">
  <svg class="ring-svg" viewBox="0 0 84 84"><circle class="track" cx="42" cy="42" r="36"/>
@@ -1613,12 +1627,19 @@ function scrollIpIntoView(out,force){if(!out)return;
   const top=b?Math.max(0,b.top):0,bottom=b?Math.min(innerHeight,b.bottom):innerHeight;
   const fully=r.top>=top&&r.bottom<=bottom;
   if(force||!fully)out.scrollIntoView({behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth",block:r.height>bottom-top?"start":"end"});});}
+function ipTargetLabel(choice,custom){return {Muse:"Muse",gemini:"Gemini",
+ chatgpt:"ChatGPT",outlook:"Outlook"}[choice]||
+ (choice==="custom"?(custom||"自定义域名"):null);}
 async function ipCheck(inputId,outId,btn){const direct=!val(inputId).trim();
  const out=document.getElementById(outId);
  btn.disabled=true;btn.textContent=direct?"直连测速中…":"测速中…";
- const stop=startIpLoading(out,direct);scrollIpIntoView(out,true);
+ const stop=startIpLoading(out,direct,
+  ipTargetLabel(val("f-ip-target"),val("f-ip-target-custom"))||undefined);
+ scrollIpIntoView(out,true);
  try{const d=await api("ip_check",{proxy:val(inputId),
- timezone:val("f-tz"),language:val("f-lang")});
+ timezone:val("f-tz"),language:val("f-lang"),
+ target_choice:val("f-ip-target"),target_custom:val("f-ip-target-custom"),
+ platform:formPlat,home_url:val("f-home"),name:val("f-name")});
  ipSuggestedPreset=d.suggested_preset||null;
  out.innerHTML=ipResultHTML(d);animateIpCard(out);
  }catch(e){out.innerHTML=direct?
@@ -1694,7 +1715,15 @@ function renderPool(){const nodes=S.pool.nodes.filter(n=>
  <div class="toolbar"><div class="search"><span>🔍</span>
  <input placeholder="搜索节点…" value="${esc(poolQuery)}" oninput="poolQuery=this.value;renderPool();const i=document.querySelector('.search input');i.focus();i.setSelectionRange(i.value.length,i.value.length)"></div>
  <button class="btn primary" style="flex:none" onclick="openPoolAdd()">＋ 添加节点</button>
- <button class="btn" onclick="openSubAdd()">订阅链接</button></div>
+ <button class="btn" onclick="openSubAdd()">订阅链接</button>
+ <select id="pool-ip-target" style="flex:none" onchange="document.getElementById('pool-ip-target-custom').style.display=this.value==='custom'?'':'none'">
+ <option value="auto">测速目标：自动（Muse）</option>
+ <option value="Muse">Muse · muse.ai</option>
+ <option value="gemini">Gemini · gemini.google.com</option>
+ <option value="chatgpt">ChatGPT · chatgpt.com</option>
+ <option value="outlook">Outlook · outlook.live.com</option>
+ <option value="custom">自定义域名…</option></select>
+ <input id="pool-ip-target-custom" placeholder="自定义测速域名" style="display:none;flex:none;width:170px"></div>
  ${S.pool.subscriptions.map(s=>`<div class="rowcard" style="margin-bottom:10px">
  <div class="grow"><b>📡 ${esc(s.name||"订阅")}</b><div class="small">${esc(s.url)}</div></div>
  <button class="btn" onclick="act('pool_sub_refresh',{id:'${s.id}'})">刷新</button>
@@ -1710,8 +1739,12 @@ function renderPool(){const nodes=S.pool.nodes.filter(n=>
 async function poolTest(id,btn){const n=S.pool.nodes.find(x=>x.id===id);
  const out=document.getElementById("pool-ip-"+id);
  btn.disabled=true;btn.textContent="测速中…";
- const stop=startIpLoading(out,false);scrollIpIntoView(out,true);
- try{const d=await api("ip_check",{proxy:n.link});
+ const stop=startIpLoading(out,false,
+  ipTargetLabel(val("pool-ip-target"),val("pool-ip-target-custom"))||undefined);
+ scrollIpIntoView(out,true);
+ try{const d=await api("ip_check",{proxy:n.link,
+ target_choice:val("pool-ip-target"),
+ target_custom:val("pool-ip-target-custom")});
  ipSuggestedPreset=null;
  out.innerHTML=ipResultHTML(d);animateIpCard(out);}
  catch(e){out.innerHTML=
