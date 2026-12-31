@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-千面 Persona（电脑版 v0.5.4.2，Qianmian）
+千面 Persona（电脑版 v0.5.4.3，Qianmian）
 
 用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 为每个账号创建一个相互隔离的浏览器环境：
@@ -39,7 +39,7 @@ import nodeparse  # noqa: E402
 import proxypool  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
-APP_VERSION = "0.5.4.2"
+APP_VERSION = "0.5.4.3"
 DEFAULT_CHROME_MAJOR = 156
 
 

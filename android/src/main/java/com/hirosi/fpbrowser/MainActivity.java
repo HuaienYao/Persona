@@ -159,10 +159,15 @@ public class MainActivity extends Activity {
     private TextView homeSubtitle;
     private View homeUpdateDot; // red dot on home menu btn when update known
     private boolean updateDownloading;
-    private EditText homeSearch;
-    private LinearLayout homeChips;
-    private LinearLayout homeGroupChips;
-    private HorizontalScrollView homeGroupScroll;
+    // B 极简首页 (v0.5.4.3): banner keeps brand + counts + icons only;
+    // search / platform / group / sort live in a bottom sheet.
+    private String homeQuery = "";
+    private TextView homeFilterHint;
+    private TextView homePoolHint;
+    // Proxy-pool connectivity health (cold-start auto check).
+    private final java.util.Map<String, PoolHealth.Entry> poolHealth =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private boolean poolHealthRunning;
     private TextView topTitle;
     private TextView topSubtitle;
     private TextView topAvatar;
@@ -270,6 +275,10 @@ public class MainActivity extends Activity {
         // Silent update check (direct, throttled; red dot only).
         refreshUpdateDot();
         approvalHandler.postDelayed(() -> maybeSilentUpdateCheck(false), 800);
+        // Proxy-pool connectivity: light background probe after launch
+        // animation, cached results reused (PoolHealth.TTL_MS).
+        loadPoolHealth();
+        approvalHandler.postDelayed(() -> maybePoolHealthCheck(false), 2600);
     }
 
     /**
@@ -452,7 +461,6 @@ public class MainActivity extends Activity {
      */
     private void rebuildUi() {
         boolean wasHome = homeVisible;
-        String search = homeSearch == null ? "" : homeSearch.getText().toString();
         for (WebView wv : poolViews.values()) {
             if (wv.getParent() instanceof ViewGroup) {
                 ((ViewGroup) wv.getParent()).removeView(wv);
@@ -467,10 +475,6 @@ public class MainActivity extends Activity {
             wv.setVisibility(current != null
                     && en.getKey().equals(current.uuid)
                     ? View.VISIBLE : View.GONE);
-        }
-        if (homeSearch != null && !search.isEmpty()) {
-            homeSearch.setText(search);
-            homeSearch.setSelection(search.length());
         }
         if (addressBar != null && webView != null && webView.getUrl() != null) {
             addressBar.setText(webView.getUrl());
@@ -800,6 +804,12 @@ public class MainActivity extends Activity {
                     break;
                 case "forward":
                     path.moveTo(9*u,5*u); path.lineTo(16*u,12*u); path.lineTo(9*u,19*u);
+                    break;
+                case "filter":
+                    path.moveTo(4*u,6*u); path.lineTo(20*u,6*u);
+                    path.lineTo(14.5f*u,12.5f*u); path.lineTo(14.5f*u,19*u);
+                    path.lineTo(9.5f*u,19*u); path.lineTo(9.5f*u,12.5f*u);
+                    path.close();
                     break;
                 case "search":
                     c.drawCircle(10.5f*u,10.5f*u,6*u,p);
@@ -1599,6 +1609,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
         // ---------- account home (overlay, shown first) ----------
+        // B 极简版 (v0.5.4.3): banner = brand line + counts + search /
+        // filter / menu icons. Search, platform & group chips and sort
+        // live in a bottom sheet (showHomeFilterSheet), so account
+        // cards start right under the banner.
         homePage = new LinearLayout(this);
         homePage.setOrientation(LinearLayout.VERTICAL);
         homePage.setBackgroundColor(cBg());
@@ -1610,12 +1624,12 @@ public class MainActivity extends Activity {
         float hr = dp(22);
         headBg.setCornerRadii(new float[]{0, 0, 0, 0, hr, hr, hr, hr});
         homeHead.setBackground(headBg);
-        homeHead.setPadding(dp(18), dp(14), dp(18), dp(12));
+        homeHead.setPadding(dp(18), dp(12), dp(10), dp(12));
         homeHead.setElevation(dp(4));
         LinearLayout brandRow = new LinearLayout(this);
         brandRow.setOrientation(LinearLayout.HORIZONTAL);
         brandRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView brand = text("千面", 24, Color.WHITE, true);
+        TextView brand = text("千面", 23, Color.WHITE, true);
         brandRow.addView(brand);
         TextView persona = text("PERSONA", 11, 0xCCFFFFFF, true);
         persona.setLetterSpacing(0.28f);
@@ -1623,6 +1637,12 @@ public class MainActivity extends Activity {
         brandRow.addView(persona);
         brandRow.addView(new View(this), new LinearLayout.LayoutParams(
                 0, 1, 1));
+        brandRow.addView(homeIconBtn("search",
+                en() ? "Search accounts" : "搜索账号",
+                v -> showHomeFilterSheet(true)));
+        brandRow.addView(homeIconBtn("filter",
+                en() ? "Filter & sort" : "筛选与排序",
+                v -> showHomeFilterSheet(false)));
         FrameLayout menuWrap = new FrameLayout(this);
         Button homeMenu = new Button(this);
         homeMenu.setText("⋯");
@@ -1632,7 +1652,7 @@ public class MainActivity extends Activity {
         homeMenu.setBackgroundColor(Color.TRANSPARENT);
         homeMenu.setMinWidth(0);
         homeMenu.setMinimumWidth(0);
-        homeMenu.setPadding(dp(14), dp(2), dp(6), dp(2));
+        homeMenu.setPadding(dp(10), dp(2), dp(8), dp(2));
         homeMenu.setOnClickListener(v -> showMenu());
         menuWrap.addView(homeMenu);
         homeUpdateDot = new View(this);
@@ -1647,64 +1667,28 @@ public class MainActivity extends Activity {
         brandRow.addView(menuWrap);
         refreshUpdateDot();
         homeHead.addView(brandRow);
-        TextView slogan = text(t("slogan"), 11, 0xE6FFFFFF, false);
-        slogan.setPadding(0, dp(2), 0, 0);
-        homeHead.addView(slogan);
         homeSubtitle = text("", 12, Color.WHITE, true);
-        homeSubtitle.setPadding(0, dp(8), 0, 0);
+        homeSubtitle.setPadding(0, dp(4), 0, 0);
         homeHead.addView(homeSubtitle);
         homePage.addView(homeHead);
 
-        homeSearch = new EditText(this);
-        homeSearch.setHint(t("search_hint"));
-        homeSearch.setSingleLine(true);
-        homeSearch.setTextSize(14);
-        homeSearch.setTextColor(cText());
-        homeSearch.setHintTextColor(cMuted());
-        homeSearch.setBackground(rounded(cCard(), cBorder(), 999));
-        homeSearch.setPadding(dp(18), dp(10), dp(18), dp(10));
-        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        searchLp.setMargins(dp(16), dp(8), dp(16), dp(2));
-        homeSearch.setLayoutParams(searchLp);
-        homeSearch.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
-            @Override public void onTextChanged(CharSequence a, int b, int c, int d) {}
-            @Override public void afterTextChanged(Editable a) { refreshHome(); }
+        // Active-filter hint (only when filtering) + pool-health hint
+        // (only when nodes are unreachable / being checked).
+        homeFilterHint = text("", 11, cAccent(), false);
+        homeFilterHint.setPadding(dp(18), dp(7), dp(18), 0);
+        homeFilterHint.setVisibility(View.GONE);
+        homeFilterHint.setOnClickListener(v -> {
+            homeQuery = "";
+            accountPlatformFilter = "全部";
+            accountGroupFilter = null;
+            refreshHome();
         });
-        homePage.addView(homeSearch);
-
-        // Filter row scrolls horizontally: 5 platform chips + sort chip
-        // overflow narrow screens and the last chip got squeezed into a
-        // blank vertical bar (v0.5.1 device screenshot).
-        homeChips = new LinearLayout(this);
-        homeChips.setOrientation(LinearLayout.HORIZONTAL);
-        homeChips.setGravity(Gravity.CENTER_VERTICAL);
-        homeChips.setPadding(dp(16), dp(6), dp(10), dp(2));
-        HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
-        chipsScroll.setHorizontalScrollBarEnabled(false);
-        chipsScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        chipsScroll.addView(homeChips, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        homePage.addView(chipsScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        homeGroupChips = new LinearLayout(this);
-        homeGroupChips.setOrientation(LinearLayout.HORIZONTAL);
-        homeGroupChips.setGravity(Gravity.CENTER_VERTICAL);
-        homeGroupChips.setPadding(dp(16), dp(2), dp(10), dp(2));
-        homeGroupScroll = new HorizontalScrollView(this);
-        homeGroupScroll.setHorizontalScrollBarEnabled(false);
-        homeGroupScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        homeGroupScroll.addView(homeGroupChips, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        homeGroupScroll.setVisibility(View.GONE);
-        homePage.addView(homeGroupScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        homePage.addView(homeFilterHint);
+        homePoolHint = text("", 11, 0xFFE5484D, false);
+        homePoolHint.setPadding(dp(18), dp(5), dp(18), 0);
+        homePoolHint.setVisibility(View.GONE);
+        homePoolHint.setOnClickListener(v -> showProxyPool());
+        homePage.addView(homePoolHint);
 
         ScrollView homeScroll = new ScrollView(this);
         homeCards = new LinearLayout(this);
@@ -2114,18 +2098,148 @@ public class MainActivity extends Activity {
     }
 
     /** Account home cards (叠号式). */
-    private void refreshHome() {
-        if (homeCards == null || store == null) return;
-        int low = 0;
-        for (Env e : store.envs) if (AccountLogic.quotaLow(e)) low++;
-        homeSubtitle.setText(tf("home_subtitle", store.envs.size(),
-                poolViews.size(), pool.capacity())
-                + (low > 0 ? tf("home_low_quota", low) : "")
-                + (multiProfile ? "" : t("home_no_multiprofile")));
-        // platform chips
-        homeChips.removeAllViews();
-        Map<String, Integer> counts = AccountLogic.platformCounts(store.envs);
-        for (Map.Entry<String, Integer> en : counts.entrySet()) {
+    /** Round translucent icon button on the home banner. */
+    private FrameLayout homeIconBtn(String icon, String desc,
+                                    View.OnClickListener l) {
+        FrameLayout f = new FrameLayout(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(0x33FFFFFF);
+        f.setBackground(g);
+        f.setContentDescription(desc);
+        IconView iv = new IconView(icon, Color.WHITE, 20);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(20), dp(20));
+        lp.gravity = Gravity.CENTER;
+        f.addView(iv, lp);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        flp.setMargins(dp(4), 0, 0, 0);
+        f.setLayoutParams(flp);
+        f.setOnClickListener(l);
+        return f;
+    }
+
+    private boolean homeFilterActive() {
+        return !homeQuery.trim().isEmpty()
+                || !"全部".equals(accountPlatformFilter)
+                || accountGroupFilter != null;
+    }
+
+    private String homeFilterSummary() {
+        java.util.List<String> parts = new ArrayList<>();
+        if (!homeQuery.trim().isEmpty()) {
+            parts.add((en() ? "Search \u201c" : "搜索「")
+                    + homeQuery.trim() + (en() ? "\u201d" : "」"));
+        }
+        if (!"全部".equals(accountPlatformFilter)) {
+            parts.add(("其他".equals(accountPlatformFilter) && en()
+                    ? "Other" : accountPlatformFilter));
+        }
+        if (accountGroupFilter != null) {
+            parts.add(accountGroupFilter.isEmpty()
+                    ? t("ungrouped") : accountGroupFilter);
+        }
+        return String.join(" · ", parts);
+    }
+
+    /**
+     * Search / platform / group / sort bottom sheet (B 极简首页).
+     * Changes apply live to the card list behind the sheet.
+     */
+    private void showHomeFilterSheet(boolean focusSearch) {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(2), dp(4), dp(2), dp(2));
+        EditText search = textField(t("search_hint"), homeQuery);
+        search.setSingleLine(true);
+        search.setSelection(search.getText().length());
+        layout.addView(search);
+        LinearLayout chipsBox = new LinearLayout(this);
+        chipsBox.setOrientation(LinearLayout.VERTICAL);
+        layout.addView(chipsBox);
+        final Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = () -> {
+            chipsBox.removeAllViews();
+            chipsBox.addView(label(en() ? "Platform" : "平台"));
+            chipsBox.addView(chipScroll(platformChips(rebuild[0])));
+            Map<String, Integer> groups =
+                    AccountLogic.groupCounts(store.envs);
+            if (!groups.isEmpty()) {
+                chipsBox.addView(label(en() ? "Group" : "分组"));
+                chipsBox.addView(chipScroll(groupChips(groups, rebuild[0])));
+            }
+            chipsBox.addView(label(en() ? "Sort" : "排序"));
+            LinearLayout sortRow = new LinearLayout(this);
+            sortRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView recent = chip(t("sort_recent"), cAccent(),
+                    accountSortMode == AccountLogic.SORT_RECENT);
+            recent.setOnClickListener(v -> {
+                accountSortMode = AccountLogic.SORT_RECENT;
+                refreshHome(); rebuild[0].run();
+            });
+            TextView byName = chip(t("sort_name"), cAccent(),
+                    accountSortMode == AccountLogic.SORT_NAME);
+            byName.setOnClickListener(v -> {
+                accountSortMode = AccountLogic.SORT_NAME;
+                refreshHome(); rebuild[0].run();
+            });
+            sortRow.addView(recent);
+            sortRow.addView(byName);
+            chipsBox.addView(sortRow);
+        };
+        rebuild[0].run();
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
+            @Override public void onTextChanged(CharSequence a, int b, int c, int d) {}
+            @Override public void afterTextChanged(Editable a) {
+                homeQuery = a.toString();
+                refreshHome();
+            }
+        });
+        showFormSheet(en() ? "Search & filter" : "搜索与筛选",
+                en() ? "Applies live to the account list"
+                        : "改动实时生效到账号列表",
+                layout, false, t("ok"), cAccent(), () -> true,
+                en() ? "Clear filters" : "清除筛选", () -> {
+                    homeQuery = "";
+                    accountPlatformFilter = "全部";
+                    accountGroupFilter = null;
+                    search.setText("");
+                    refreshHome();
+                    rebuild[0].run();
+                    return false; // keep sheet open
+                }, null);
+        if (focusSearch) {
+            search.requestFocus();
+            search.postDelayed(() -> {
+                android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager)
+                                getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(search,
+                            android.view.inputmethod.InputMethodManager
+                                    .SHOW_IMPLICIT);
+                }
+            }, 250);
+        }
+    }
+
+    private HorizontalScrollView chipScroll(LinearLayout row) {
+        HorizontalScrollView sv = new HorizontalScrollView(this);
+        sv.setHorizontalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.addView(row, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
+    private LinearLayout platformChips(Runnable rebuild) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(2), dp(6), dp(2));
+        for (Map.Entry<String, Integer> en
+                : AccountLogic.platformCounts(store.envs).entrySet()) {
             String key = en.getKey();
             String keyLabel = "全部".equals(key)
                     ? (en() ? "All" : "全部")
@@ -2135,59 +2249,76 @@ public class MainActivity extends Activity {
             c.setOnClickListener(v -> {
                 accountPlatformFilter = key;
                 refreshHome();
+                if (rebuild != null) rebuild.run();
             });
-            homeChips.addView(c);
+            row.addView(c);
         }
-        TextView sortChip = chip(t(accountSortMode == AccountLogic.SORT_RECENT
-                ? "sort_recent" : "sort_name"), cMuted(), false);
-        sortChip.setOnClickListener(v -> {
-            accountSortMode = accountSortMode == AccountLogic.SORT_RECENT
-                    ? AccountLogic.SORT_NAME : AccountLogic.SORT_RECENT;
+        return row;
+    }
+
+    private LinearLayout groupChips(Map<String, Integer> groups,
+                                    Runnable rebuild) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(2), dp(6), dp(2));
+        TextView all = chip(t("all_groups"), cAccent(),
+                accountGroupFilter == null);
+        all.setOnClickListener(v -> {
+            accountGroupFilter = null;
             refreshHome();
+            if (rebuild != null) rebuild.run();
         });
-        homeChips.addView(sortChip);
-        // group filter row (only when user groups exist)
-        Map<String, Integer> groups = AccountLogic.groupCounts(store.envs);
-        if (homeGroupScroll != null) {
-            homeGroupScroll.setVisibility(groups.isEmpty()
-                    ? View.GONE : View.VISIBLE);
-            homeGroupChips.removeAllViews();
-            if (!groups.isEmpty()) {
-                TextView all = chip(t("all_groups"), cAccent(),
-                        accountGroupFilter == null);
-                all.setOnClickListener(v -> {
-                    accountGroupFilter = null;
-                    refreshHome();
-                });
-                homeGroupChips.addView(all);
-                for (Map.Entry<String, Integer> en : groups.entrySet()) {
-                    TextView c = chip(en.getKey() + " " + en.getValue(),
-                            cAccent(), en.getKey().equals(accountGroupFilter));
-                    c.setOnClickListener(v -> {
-                        accountGroupFilter = en.getKey();
-                        refreshHome();
-                    });
-                    homeGroupChips.addView(c);
-                }
-                int ungrouped = 0;
-                for (Env e : store.envs) {
-                    if (e.group == null || e.group.trim().isEmpty()) ungrouped++;
-                }
-                if (ungrouped > 0) {
-                    TextView c = chip(t("ungrouped") + " " + ungrouped,
-                            cMuted(), "".equals(accountGroupFilter));
-                    c.setOnClickListener(v -> {
-                        accountGroupFilter = "";
-                        refreshHome();
-                    });
-                    homeGroupChips.addView(c);
-                }
+        row.addView(all);
+        for (Map.Entry<String, Integer> en : groups.entrySet()) {
+            TextView c = chip(en.getKey() + " " + en.getValue(),
+                    cAccent(), en.getKey().equals(accountGroupFilter));
+            c.setOnClickListener(v -> {
+                accountGroupFilter = en.getKey();
+                refreshHome();
+                if (rebuild != null) rebuild.run();
+            });
+            row.addView(c);
+        }
+        int ungrouped = 0;
+        for (Env e : store.envs) {
+            if (e.group == null || e.group.trim().isEmpty()) ungrouped++;
+        }
+        if (ungrouped > 0) {
+            TextView c = chip(t("ungrouped") + " " + ungrouped,
+                    cMuted(), "".equals(accountGroupFilter));
+            c.setOnClickListener(v -> {
+                accountGroupFilter = "";
+                refreshHome();
+                if (rebuild != null) rebuild.run();
+            });
+            row.addView(c);
+        }
+        return row;
+    }
+
+    private void refreshHome() {
+        if (homeCards == null || store == null) return;
+        int low = 0;
+        for (Env e : store.envs) if (AccountLogic.quotaLow(e)) low++;
+        homeSubtitle.setText(tf("home_subtitle", store.envs.size(),
+                poolViews.size(), pool.capacity())
+                + (low > 0 ? tf("home_low_quota", low) : "")
+                + (multiProfile ? "" : t("home_no_multiprofile")));
+        if (homeFilterHint != null) {
+            boolean active = homeFilterActive();
+            homeFilterHint.setVisibility(active ? View.VISIBLE : View.GONE);
+            if (active) {
+                homeFilterHint.setText((en() ? "Filtering: " : "筛选中：")
+                        + homeFilterSummary()
+                        + (en() ? "  ·  tap to clear" : "  ·  点此清除"));
             }
         }
+        refreshPoolHint();
         homeCards.removeAllViews();
         List<Env> shown = AccountLogic.filterAndSort(store.envs,
-                homeSearch == null ? "" : homeSearch.getText().toString(),
-                accountPlatformFilter, accountGroupFilter, accountSortMode);
+                homeQuery, accountPlatformFilter, accountGroupFilter,
+                accountSortMode);
         if (shown.isEmpty()) {
             TextView empty = text(t("home_empty"), 14, cMuted(), false);
             empty.setGravity(Gravity.CENTER);
@@ -2196,6 +2327,31 @@ public class MainActivity extends Activity {
             return;
         }
         for (Env e : shown) homeCards.addView(accountCard(e));
+    }
+
+    /** Pool-health summary line under the banner (tap -> proxy pool). */
+    private void refreshPoolHint() {
+        if (homePoolHint == null || store == null) return;
+        int[] sum = PoolHealth.summary(store.pool.nodes, poolHealth);
+        if (sum[1] > 0) {
+            homePoolHint.setTextColor(0xFFE5484D);
+            homePoolHint.setText(en()
+                    ? "⚠ Proxy pool: " + sum[1] + " node(s) unreachable"
+                            + (sum[2] > 0 ? ", checking " + sum[2] : "")
+                            + " · tap to view"
+                    : "⚠ 代理池 " + sum[1] + " 个节点连不上"
+                            + (sum[2] > 0 ? "，检测中 " + sum[2] : "")
+                            + " · 点此查看");
+            homePoolHint.setVisibility(View.VISIBLE);
+        } else if (sum[2] > 0) {
+            homePoolHint.setTextColor(cMuted());
+            homePoolHint.setText(en()
+                    ? "Checking proxy pool connectivity… (" + sum[2] + ")"
+                    : "正在检测代理池连通性…（" + sum[2] + " 个）");
+            homePoolHint.setVisibility(View.VISIBLE);
+        } else {
+            homePoolHint.setVisibility(View.GONE);
+        }
     }
 
     private View accountCard(Env e) {
@@ -2261,6 +2417,19 @@ public class MainActivity extends Activity {
         meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
         meta.setPadding(0, dp(5), 0, 0);
         card.addView(meta);
+        PoolHealth.Entry boundHealth =
+                PoolHealth.forAccountLink(e.proxyLink, poolHealth);
+        if (boundHealth != null
+                && boundHealth.status == PoolHealth.FAIL) {
+            TextView warn = text(en()
+                    ? "⚠ Bound proxy node unreachable (pool check)"
+                    : "⚠ 绑定的代理节点连不上（代理池检测）",
+                    11, 0xFFE5484D, false);
+            warn.setSingleLine(true);
+            warn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            warn.setPadding(0, dp(3), 0, 0);
+            card.addView(warn);
+        }
         card.setOnClickListener(v -> {
             showHome(false);
             if (e != current) openAccount(e);
@@ -5006,6 +5175,168 @@ public class MainActivity extends Activity {
         }, "sub-fetch").start();
     }
 
+
+    // ---------------------------------------------------- pool health
+    /**
+     * Proxy-pool connectivity auto-check (v0.5.4.3). Cold start probes
+     * due nodes in the background through each node's OWN temporary
+     * forwarder — the foreground account's egress is untouched and a
+     * node failure never falls back to direct (that would misreport a
+     * dead node as reachable and leak the local IP). Results cache per
+     * link for PoolHealth.TTL_MS in SharedPreferences (not synced:
+     * reachability is a property of this device/network).
+     */
+    private void loadPoolHealth() {
+        try {
+            String raw = getSharedPreferences("pool_health", MODE_PRIVATE)
+                    .getString("entries", "");
+            if (raw == null || raw.isEmpty()) return;
+            JSONObject root = new JSONObject(raw);
+            java.util.Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                JSONObject o = root.optJSONObject(k);
+                if (o == null) continue;
+                int st = o.optInt("s", PoolHealth.UNKNOWN);
+                if (st == PoolHealth.CHECKING) st = PoolHealth.UNKNOWN;
+                poolHealth.put(k, new PoolHealth.Entry(st,
+                        o.optLong("m", -1), o.optLong("at", 0),
+                        o.optString("e", "")));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void savePoolHealth() {
+        try {
+            JSONObject root = new JSONObject();
+            for (Map.Entry<String, PoolHealth.Entry> en
+                    : poolHealth.entrySet()) {
+                PoolHealth.Entry e = en.getValue();
+                if (e.status == PoolHealth.CHECKING) continue;
+                JSONObject o = new JSONObject();
+                o.put("s", e.status);
+                o.put("m", e.millis);
+                o.put("at", e.at);
+                o.put("e", e.error);
+                root.put(en.getKey(), o);
+            }
+            getSharedPreferences("pool_health", MODE_PRIVATE).edit()
+                    .putString("entries", root.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Start a background check of due nodes (no-op when disabled/fresh). */
+    private void maybePoolHealthCheck(boolean force) {
+        if (store == null || poolHealthRunning) return;
+        if (!force && !store.poolHealthEnabled) return;
+        List<ProxyPool.Node> due = PoolHealth.dueNodes(
+                store.pool.nodes, poolHealth,
+                System.currentTimeMillis(), force);
+        if (due.isEmpty()) {
+            refreshPoolHint();
+            return;
+        }
+        poolHealthRunning = true;
+        for (ProxyPool.Node n : due) {
+            poolHealth.put(PoolHealth.keyOf(n.link),
+                    new PoolHealth.Entry(PoolHealth.CHECKING, -1,
+                            System.currentTimeMillis(), ""));
+        }
+        refreshPoolHint();
+        if (homeVisible) refreshHome();
+        java.util.concurrent.ExecutorService exec =
+                java.util.concurrent.Executors.newFixedThreadPool(
+                        PoolHealth.MAX_PARALLEL);
+        final java.util.concurrent.atomic.AtomicInteger left =
+                new java.util.concurrent.atomic.AtomicInteger(due.size());
+        for (ProxyPool.Node node : due) {
+            exec.execute(() -> {
+                PoolHealth.Entry result = probePoolNode(node);
+                poolHealth.put(PoolHealth.keyOf(node.link), result);
+                if (left.decrementAndGet() == 0) {
+                    poolHealthRunning = false;
+                    exec.shutdown();
+                    savePoolHealth();
+                    runOnUiThread(() -> {
+                        refreshPoolHint();
+                        if (homeVisible) refreshHome();
+                    });
+                } else {
+                    runOnUiThread(this::refreshPoolHint);
+                }
+            });
+        }
+    }
+
+    /** One node probe via its own temporary forwarder; never direct. */
+    private PoolHealth.Entry probePoolNode(ProxyPool.Node node) {
+        long t0 = System.currentTimeMillis();
+        LocalProxy tmpProxy = null;
+        SingBoxManager tmpBox = null;
+        java.io.File cache = null;
+        try {
+            Env probe = new Env();
+            applyLinkToEnv(probe, node.link);
+            IpQuality.Endpoint ep;
+            switch (probe.proxyType) {
+                case "http":
+                case "https":
+                case "socks5": {
+                    if (probe.proxyHost.isEmpty() || probe.proxyPort <= 0) {
+                        throw new IllegalStateException("代理地址/端口未填写");
+                    }
+                    tmpProxy = new LocalProxy(probe.proxyType,
+                            probe.proxyHost, probe.proxyPort,
+                            probe.proxyUser, probe.proxyPass);
+                    ep = new IpQuality.Endpoint(false, tmpProxy.start());
+                    break;
+                }
+                case "node":
+                case "singbox-json": {
+                    if (!SingBoxManager.isAvailable()) {
+                        // Lite build cannot judge nodes: report unknown,
+                        // not unreachable.
+                        return new PoolHealth.Entry(PoolHealth.UNKNOWN,
+                                -1, System.currentTimeMillis(),
+                                "lite 版无 sing-box 内核，未检测");
+                    }
+                    JSONObject outbound = NodeParser.outboundForEnv(probe);
+                    cache = new java.io.File(getCacheDir(),
+                            "pool-health-" + System.nanoTime() + ".db");
+                    String config = NodeParser.buildConfig(outbound,
+                            pickFreePort(), cache.getAbsolutePath());
+                    SingBoxManager.checkConfig(config);
+                    tmpBox = new SingBoxManager();
+                    ep = new IpQuality.Endpoint(true, tmpBox.start(this, config));
+                    break;
+                }
+                default:
+                    throw new IllegalStateException(
+                            "未知代理类型：" + probe.proxyType);
+            }
+            IpQuality.HttpResult r = IpQuality.get(ep,
+                    PoolHealth.PROBE_HOST, 443, true,
+                    PoolHealth.PROBE_PATH, PoolHealth.TIMEOUT_MS);
+            return new PoolHealth.Entry(PoolHealth.OK, r.millis,
+                    System.currentTimeMillis(), "");
+        } catch (Exception e) {
+            String msg = e.getMessage() == null
+                    ? e.getClass().getSimpleName() : e.getMessage();
+            return new PoolHealth.Entry(PoolHealth.FAIL,
+                    System.currentTimeMillis() - t0,
+                    System.currentTimeMillis(), msg);
+        } finally {
+            if (tmpProxy != null) tmpProxy.stop();
+            if (tmpBox != null) tmpBox.stop();
+            if (cache != null) {
+                //noinspection ResultOfMethodCallIgnored
+                cache.delete();
+            }
+        }
+    }
+
     private void showProxyPool() {
         boolean en = en();
         LinearLayout layout = new LinearLayout(this);
@@ -5057,6 +5388,33 @@ public class MainActivity extends Activity {
         actions.addView(addBtn);
         actions.addView(batchBtn);
         actions.addView(subBtn);
+        LinearLayout healthRow = new LinearLayout(this);
+        healthRow.setOrientation(LinearLayout.HORIZONTAL);
+        healthRow.setGravity(Gravity.CENTER_VERTICAL);
+        int[] hSum = PoolHealth.summary(store.pool.nodes, poolHealth);
+        TextView healthText = text(en()
+                ? "Connectivity: " + hSum[0] + " ok · " + hSum[1]
+                        + " unreachable"
+                        + (hSum[2] > 0 ? " · checking " + hSum[2] : "")
+                : "连通性：" + hSum[0] + " 通 · " + hSum[1] + " 连不上"
+                        + (hSum[2] > 0 ? " · 检测中 " + hSum[2] : ""),
+                11, hSum[1] > 0 ? 0xFFE5484D : cMuted(), false);
+        healthRow.addView(healthText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        healthRow.addView(btn(en() ? "Check all" : "全部检测", v -> {
+            maybePoolHealthCheck(true);
+            toast(en() ? "Checking pool connectivity…"
+                    : "正在检测代理池连通性…");
+            reopen.run();
+        }));
+        healthRow.addView(btn(store.poolHealthEnabled
+                ? (en() ? "Auto: on" : "自动检测：开")
+                : (en() ? "Auto: off" : "自动检测：关"), v -> {
+            store.poolHealthEnabled = !store.poolHealthEnabled;
+            store.save();
+            if (store.poolHealthEnabled) maybePoolHealthCheck(false);
+            reopen.run();
+        }));
 
         LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
@@ -5132,6 +5490,20 @@ public class MainActivity extends Activity {
                             ? (en ? "manual" : "手动") : owner.name)
                         + (node.note.isEmpty() ? "" : " · " + node.note);
                 card.addView(text(meta, 11, cMuted(), false));
+                PoolHealth.Entry he = poolHealth.get(
+                        PoolHealth.keyOf(node.link));
+                int hColor = he != null
+                        && he.status == PoolHealth.FAIL ? 0xFFE5484D
+                        : he != null && he.status == PoolHealth.OK
+                                ? 0xFF2E9E5B : cMuted();
+                String hLabel = PoolHealth.label(he, en)
+                        + (he != null && he.at > 0
+                                && he.status != PoolHealth.CHECKING
+                                ? " · " + new java.text.SimpleDateFormat(
+                                        "HH:mm", java.util.Locale.ROOT)
+                                        .format(new java.util.Date(he.at))
+                                : "");
+                card.addView(text(hLabel, 11, hColor, false));
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.addView(btn(en ? "⚡ Test" : "⚡ 测速查 IP", v -> {
@@ -5187,6 +5559,7 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         layout.addView(filterRow);
         layout.addView(actions);
+        layout.addView(healthRow);
         layout.addView(tipText(en
                 ? "Subscription URLs embed credentials — keep them private. "
                   + "Pool syncs via encrypted export/cloud sync."
@@ -5354,6 +5727,13 @@ public class MainActivity extends Activity {
                                     + "with the account)"
                              : "已选节点（账号保存链接快照，订阅刷新不影响）");
                 });
+                PoolHealth.Entry phe = poolHealth.get(
+                        PoolHealth.keyOf(node.link));
+                if (phe != null && phe.status == PoolHealth.FAIL) {
+                    b.setText(b.getText() + (en
+                            ? "\n⚠ Unreachable (pool check)"
+                            : "\n⚠ 连不上（代理池检测）"));
+                }
                 b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -5504,12 +5884,20 @@ public class MainActivity extends Activity {
                         () -> addBookmark())
                 .add("bookmark", t("bookmarks"), t("menu_bookmarks_sub"),
                         () -> showBookmarks())
-                .add("layers", en() ? "Proxy pool" : "代理池",
+                .addBadge("layers", en() ? "Proxy pool" : "代理池",
                         en() ? store.pool.nodes.size() + " nodes · "
                                 + store.pool.subscriptions.size()
                                 + " subscriptions"
                              : store.pool.nodes.size() + " 个节点 · "
                                 + store.pool.subscriptions.size() + " 个订阅",
+                        PoolHealth.summary(store.pool.nodes, poolHealth)[1] > 0
+                                ? (en() ? PoolHealth.summary(
+                                        store.pool.nodes, poolHealth)[1]
+                                        + " unreachable"
+                                     : PoolHealth.summary(
+                                        store.pool.nodes, poolHealth)[1]
+                                        + " 个连不上")
+                                : null,
                         () -> showProxyPool())
                 .add("gauge", t("menu_quota_diag"), t("menu_quota_diag_sub"),
                         () -> showQuotaDiag())
@@ -5557,6 +5945,30 @@ public class MainActivity extends Activity {
                                             : "已关闭自动获取额度"));
                             if (store.autoQuotaEnabled && current != null) {
                                 maybeAutoQuota(current, true);
+                            }
+                        })
+                .addBadge("globe",
+                        en() ? "Pool connectivity check"
+                                : "代理池连通性检测",
+                        en() ? "Probe pool nodes on launch, flag "
+                                + "unreachable ones"
+                             : "打开 app 自动检测代理池节点，连不上小字提醒",
+                        t(store.poolHealthEnabled ? "enabled" : "disabled"),
+                        () -> {
+                            store.poolHealthEnabled =
+                                    !store.poolHealthEnabled;
+                            store.save();
+                            toast(en()
+                                    ? (store.poolHealthEnabled
+                                        ? "On: pool nodes checked on launch"
+                                        : "Pool connectivity check off")
+                                    : (store.poolHealthEnabled
+                                        ? "已开启：打开 app 自动检测代理池"
+                                        : "已关闭代理池连通性检测"));
+                            if (store.poolHealthEnabled) {
+                                maybePoolHealthCheck(false);
+                            } else {
+                                refreshPoolHint();
                             }
                         })
                 .addBadge("layers", t("menu_keepalive"), t("menu_keepalive_sub"),

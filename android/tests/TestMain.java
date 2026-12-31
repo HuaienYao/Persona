@@ -46,6 +46,7 @@ public class TestMain {
         testIpQualityAndPool();
         testLaunchAnim();
         testUpdateCheck();
+        testPoolHealth();
         System.out.println("\n" + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -1843,5 +1844,50 @@ public class TestMain {
                 200, 200, "com.evil.app", "0.5.4.2", "0.5.4.2"));
         check("cached empty file", !UpdateCheck.cachedApkReusable(
                 0, 0, "com.hirosi.fpbrowser", "0.5.4.2", "0.5.4.2"));
+    }
+
+    static void testPoolHealth() {
+        System.out.println("== pool health ==");
+        long now = 1_000_000_000L;
+        ProxyPool.Node a = new ProxyPool.Node();
+        a.link = "vless://uuid@a.example.com:443#Tokyo";
+        ProxyPool.Node b = new ProxyPool.Node();
+        b.link = "trojan://pw@b.example.com:443#Osaka";
+        java.util.Map<String, PoolHealth.Entry> cache = new HashMap<>();
+        // nothing cached: both due
+        eq("health due uncached",
+                PoolHealth.dueNodes(Arrays.asList(a, b), cache, now, false).size(), 2);
+        cache.put(PoolHealth.keyOf(a.link), new PoolHealth.Entry(
+                PoolHealth.OK, 120, now - 60_000, ""));
+        cache.put(PoolHealth.keyOf(b.link), new PoolHealth.Entry(
+                PoolHealth.FAIL, 6000, now - PoolHealth.TTL_MS - 1, "timeout"));
+        // fresh ok reused, stale fail rechecked
+        List<ProxyPool.Node> due = PoolHealth.dueNodes(
+                Arrays.asList(a, b), cache, now, false);
+        eq("health due stale only", due.size(), 1);
+        check("health due is stale node", due.get(0) == b);
+        // force rechecks all
+        eq("health force all",
+                PoolHealth.dueNodes(Arrays.asList(a, b), cache, now, true).size(), 2);
+        // checking not duplicated
+        cache.put(PoolHealth.keyOf(b.link), new PoolHealth.Entry(
+                PoolHealth.CHECKING, -1, now, ""));
+        eq("health checking skipped",
+                PoolHealth.dueNodes(Arrays.asList(a, b), cache, now, false).size(), 0);
+        int[] sum = PoolHealth.summary(Arrays.asList(a, b), cache);
+        check("health summary", sum[0] == 1 && sum[1] == 0 && sum[2] == 1);
+        // account binding matches by link ignoring display-name fragment
+        PoolHealth.Entry bound = PoolHealth.forAccountLink(
+                "vless://uuid@a.example.com:443#OtherName", cache);
+        check("health bound match", bound != null
+                && bound.status == PoolHealth.OK);
+        check("health bound none",
+                PoolHealth.forAccountLink("", cache) == null);
+        check("health label ok", PoolHealth.label(
+                new PoolHealth.Entry(PoolHealth.OK, 88, now, ""), false)
+                .contains("88ms"));
+        check("health label fail", PoolHealth.label(
+                new PoolHealth.Entry(PoolHealth.FAIL, 1, now, "x"), false)
+                .contains("连不上"));
     }
 }

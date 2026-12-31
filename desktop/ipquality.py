@@ -885,3 +885,36 @@ def probe(text, timeout=DEFAULT_TIMEOUT, core_finder=None,
                                     mode="node", target=probe_target)
         finally:
             proc.stop()
+
+
+def check_connectivity(text, timeout=6, core_finder=None, latency_fn=None):
+    """轻量连通性探测（代理池自动检测）：经代理/节点自身转发测
+    www.gstatic.com:443 TLS 握手，返回延迟 ms，失败返回 None。
+    填了代理/节点绝不回退直连；空文本（直连）返回 None 不测本机。
+    节点缺 sing-box 核心抛 CoreMissingError（调用方记为未检测，
+    不误报连不上）。latency_fn 可注入便于测试。"""
+    parsed = parse_proxy_link(text)
+    if parsed["kind"] == "direct":
+        return None
+    latency_fn = latency_fn or measure_target_latency
+    if parsed["kind"] == "proxy":
+        return latency_fn(parsed, "www.gstatic.com", timeout)
+    core = (core_finder or singboxcore.find_core)()
+    if not core:
+        raise CoreMissingError(
+            "节点检测需要 sing-box 核心，本机还没装。")
+    link = parsed["link"]
+    outbound = (nodeparse.parse_singbox_json(link) if link.startswith("{")
+                else nodeparse.parse_link(link))
+    port = singboxcore.pick_free_port()
+    config = nodeparse.build_config(outbound, port)
+    with tempfile.TemporaryDirectory(prefix="persona-poolhealth-") as tmp:
+        proc = singboxcore.SingBoxProcess(core, config, Path(tmp))
+        proc.start(timeout=max(10, timeout))
+        try:
+            local = {"kind": "proxy", "scheme": "socks5",
+                     "host": "127.0.0.1", "port": port,
+                     "username": "", "password": ""}
+            return latency_fn(local, "www.gstatic.com", timeout)
+        finally:
+            proc.stop()

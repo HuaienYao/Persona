@@ -27,6 +27,7 @@ sys.path.insert(0, str(APP_DIR))
 import appearance  # noqa: E402
 import cloudsync  # noqa: E402
 import ipquality  # noqa: E402
+import poolhealth  # noqa: E402
 import proxypool  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
@@ -67,6 +68,21 @@ class WebUI:
         self.heartbeat_seen = False
         self.token = secrets.token_urlsafe(24)
         self.cloud_dirty = False
+        # 代理池连通性（v0.5.4.3）：按链接缓存，存 config 不进同步
+        self.pool_health = {}
+        raw_health = self.config.get("pool_health") or {}
+        if isinstance(raw_health, dict):
+            for k, v in raw_health.items():
+                if isinstance(v, dict):
+                    st = v.get("status", poolhealth.UNKNOWN)
+                    if st == poolhealth.CHECKING:
+                        st = poolhealth.UNKNOWN
+                    self.pool_health[k] = {
+                        "status": st, "millis": v.get("millis", -1),
+                        "at": v.get("at", 0), "error": v.get("error", "")}
+        self.pool_health_enabled = bool(
+            self.config.get("pool_health_enabled", True))
+        self.pool_health_running = False
         self.auto_pusher = cloudsync.ThrottledPusher(self._auto_push, 8.0)
         self.store.on_change = self._on_store_change
         self._stop = threading.Event()
@@ -74,6 +90,10 @@ class WebUI:
     # ------------------------------------------------------------ 配置
     def save_config(self):
         self.config["browser_path"] = self.browser_path
+        self.config["pool_health_enabled"] = self.pool_health_enabled
+        self.config["pool_health"] = {
+            k: v for k, v in self.pool_health.items()
+            if v.get("status") != poolhealth.CHECKING}
         appearance.save_settings(self.config_file, self.settings,
                                  config=self.config)
 
@@ -102,6 +122,10 @@ class WebUI:
             "start_url": p.get("start_url") or "",
             "proxy_text": p.get("proxy_node") or A.proxy_to_text(p.get("proxy")),
             "proxy_display": A.proxy_display(p),
+            "bound_node_unreachable": (
+                (poolhealth.for_account_link(
+                    p.get("proxy_node") or "", self.pool_health) or {}
+                 ).get("status") == poolhealth.FAIL),
             "region": fp.get("region", ""), "os": fp.get("os", "windows"),
             "timezone": fp.get("timezone", ""), "language": fp.get("language", ""),
             "chrome_major": fp.get("chrome_major"),
@@ -148,6 +172,11 @@ class WebUI:
                 "profiles": profiles,
                 "groups": self.store.groups,
                 "pool": self.store.proxy_pool,
+                "pool_health": self.pool_health,
+                "pool_health_enabled": self.pool_health_enabled,
+                "pool_health_summary": poolhealth.summary(
+                    self.store.proxy_pool.get("nodes", []),
+                    self.pool_health),
                 "regions": A.REGIONS,
                 "devices": A.device_template_labels(),
                 "timezones": A.COMMON_TIMEZONES,
@@ -743,10 +772,71 @@ class WebUI:
                 pass
 
     # ------------------------------------------------------------ 其它
+    def act_pool_health_check(self, v):
+        self.maybe_pool_health_check(force=bool(v.get("force")))
+        return {"msg": "正在检测代理池连通性…"}
+
+    def maybe_pool_health_check(self, force=False):
+        """后台轻量探测到期节点（并发限流、缓存节流、绝不直连）。"""
+        if self.pool_health_running:
+            return
+        if not force and not self.pool_health_enabled:
+            return
+        nodes = list(self.store.proxy_pool.get("nodes", []))
+        due = poolhealth.due_nodes(nodes, self.pool_health,
+                                   poolhealth.now_ms(), force)
+        if not due:
+            return
+        self.pool_health_running = True
+        for n in due:
+            self.pool_health[poolhealth.key_of(n["link"])] = {
+                "status": poolhealth.CHECKING, "millis": -1,
+                "at": poolhealth.now_ms(), "error": ""}
+
+        def probe(node):
+            t0 = poolhealth.now_ms()
+            try:
+                ms = ipquality.check_connectivity(
+                    node["link"], timeout=poolhealth.TIMEOUT)
+            except ipquality.CoreMissingError as e:
+                return {"status": poolhealth.UNKNOWN, "millis": -1,
+                        "at": poolhealth.now_ms(), "error": str(e)}
+            except Exception as e:
+                return {"status": poolhealth.FAIL,
+                        "millis": poolhealth.now_ms() - t0,
+                        "at": poolhealth.now_ms(),
+                        "error": str(e)[:120]}
+            if ms is None:
+                return {"status": poolhealth.FAIL,
+                        "millis": poolhealth.now_ms() - t0,
+                        "at": poolhealth.now_ms(), "error": "连不上"}
+            return {"status": poolhealth.OK, "millis": int(ms),
+                    "at": poolhealth.now_ms(), "error": ""}
+
+        def run():
+            from concurrent.futures import ThreadPoolExecutor
+            try:
+                with ThreadPoolExecutor(
+                        max_workers=poolhealth.MAX_PARALLEL) as ex:
+                    results = list(ex.map(probe, due))
+                with self.lock:
+                    for node, res in zip(due, results):
+                        self.pool_health[
+                            poolhealth.key_of(node["link"])] = res
+                    self.save_config()
+            finally:
+                self.pool_health_running = False
+
+        threading.Thread(target=run, daemon=True).start()
+
     def act_settings(self, v):
         self.settings = appearance.normalize_settings(v)
         if "browser_path" in v:
             self.browser_path = (v["browser_path"] or "").strip()
+        if "pool_health_enabled" in v:
+            self.pool_health_enabled = bool(v["pool_health_enabled"])
+            if self.pool_health_enabled:
+                self.maybe_pool_health_check()
         self.save_config()
         return {"settings": self.settings, "msg": "设置已保存"}
 
@@ -831,6 +921,7 @@ class WebUI:
 
     def start_background(self):
         threading.Thread(target=self._approval_loop, daemon=True).start()
+        threading.Timer(2.5, self.maybe_pool_health_check).start()
         threading.Thread(target=self._quota_loop, daemon=True).start()
         cfg = cloudsync.load_config(self.store.root)
         if cfg.get("auto") and cloudsync.config_ready(cfg):
@@ -1330,7 +1421,7 @@ body.just-launched .card:nth-child(n+5){animation-delay:.28s}
 <div class="toast" id="toast"></div>
 <script>
 const TOKEN="__TOKEN__";
-let S=null,view="accounts",platF="全部",groupF="全部",query="",sortBy="recent";
+let S=null,view="accounts",platF="全部",groupF="全部",query="",sortBy="recent",filtersOpen=false;
 const PCOLOR={Muse:"linear-gradient(135deg,#d97757,#b85c3e)",Gemini:"linear-gradient(135deg,#4285f4,#7b5cf0)",
 ChatGPT:"linear-gradient(135deg,#10a37f,#0b7a5e)"};
 const I18N={zh:{accounts:"账号",quota:"额度",pool:"代理池",groups:"群组",sync:"⇅ 同步",set:"⚙ 设置",
@@ -1376,8 +1467,9 @@ function render(){const nav=document.getElementById("nav");
  `<button class="${view===v?"on":""}" onclick="view='${v}';render()">${t(v)}</button>`).join("");
  const run=S.profiles.filter(p=>p.running).length;
  const appr=S.profiles.filter(p=>p.approval_pending_at).length;
+ const poolFail=(S.pool_health_summary||[0,0])[1]||0;
  document.getElementById("hstats").textContent=
- `${S.profiles.length} 个账号 · ${run} 运行中${appr?" · 🔴 "+appr+" 待审批":""} · v${S.version}`;
+ `${S.profiles.length} 个账号 · ${run} 运行中${appr?" · 🔴 "+appr+" 待审批":""}${poolFail?" · ⚠ 代理池 "+poolFail+" 个节点连不上":""} · v${S.version}`;
  document.getElementById("fab").style.display=view==="accounts"?"":"none";
  ({accounts:renderAccounts,quota:renderQuota,pool:renderPool,groups:renderGroups})[view]();}
 function filtered(){let ps=S.profiles.filter(p=>{
@@ -1393,15 +1485,24 @@ function filtered(){let ps=S.profiles.filter(p=>{
 function renderAccounts(){const groups=[...new Set(S.profiles.map(p=>p.group).filter(Boolean))];
  const chips=(vals,cur,fn)=>vals.map(v=>`<button class="chip ${cur===v?"on":""}" onclick="${fn}('${esc(v)}')">${esc(v)}</button>`).join("");
  const ps=filtered();
+ const active=[query?`搜索「${query}」`:"",platF!=="全部"?platF:"",groupF!=="全部"?groupF:""].filter(Boolean);
+ const poolFail=(S.pool_health_summary||[0,0])[1]||0;
+ const poolChecking=(S.pool_health_summary||[0,0,0])[2]||0;
  document.getElementById("main").innerHTML=`
- <div class="toolbar"><div class="search"><span>🔍</span>
+ <div class="toolbar" style="margin-bottom:6px">
+ <button class="btn" style="flex:none" onclick="filtersOpen=!filtersOpen;renderAccounts()">${filtersOpen?"▾":"⌕"} 搜索与筛选${active.length?"（"+active.length+"）":""}</button>
+ ${active.length?`<span class="small">筛选中：${esc(active.join(" · "))} <a href="#" onclick="query='';platF='全部';groupF='全部';renderAccounts();return false">清除</a></span>`:""}
+ ${poolFail?`<span class="small" style="color:#e5484d;cursor:pointer" onclick="view='pool';render()">⚠ 代理池 ${poolFail} 个节点连不上 · 点此查看</span>`
+ :poolChecking?`<span class="small">正在检测代理池连通性…（${poolChecking} 个）</span>`:""}
+ </div>
+ ${filtersOpen?`<div class="toolbar"><div class="search"><span>🔍</span>
  <input placeholder="${t("search")}" value="${esc(query)}" oninput="query=this.value;renderAccounts();const i=document.querySelector('.search input');i.focus();i.setSelectionRange(i.value.length,i.value.length)"></div>
  <select class="sort" onchange="sortBy=this.value;renderAccounts()">
  <option value="recent" ${sortBy==="recent"?"selected":""}>最近活跃</option>
  <option value="name" ${sortBy==="name"?"selected":""}>名称</option>
  <option value="quota" ${sortBy==="quota"?"selected":""}>额度低优先</option></select></div>
  <div class="chips">${chips(["全部","Muse","Gemini","ChatGPT","其他"],platF,"setPlat")}</div>
- ${groups.length?`<div class="chips">${chips(["全部",...groups,"未分组"],groupF,"setGroup")}</div>`:""}
+ ${groups.length?`<div class="chips">${chips(["全部",...groups,"未分组"],groupF,"setGroup")}</div>`:""}`:""}
  ${ps.length?`<div class="grid">${ps.map(cardHTML).join("")}</div>`
  :`<div class="empty">还没有账号<br>点右下角「新建账号」，选好地区时区和代理再首次登录</div>`}`;}
 function setPlat(v){platF=v;renderAccounts();}
@@ -1414,7 +1515,7 @@ function cardHTML(p){const col=PCOLOR[p.platform]||"linear-gradient(135deg,var(-
  ${p.group?`<span class="tag">${esc(p.group)}</span>`:""}
  ${p.running?`<span class="tag run">● ${t("running")}</span>`:""}
  ${p.approval_pending_at?`<span class="tag appr">${t("approval")}</span>`:""}</div>
- <div class="meta">${esc(p.timezone)} · ${esc(p.language)}<br>${esc(p.proxy_display)}${p.note?"<br>📝 "+esc(p.note):""}</div></div>
+ <div class="meta">${esc(p.timezone)} · ${esc(p.language)}<br>${esc(p.proxy_display)}${p.note?"<br>📝 "+esc(p.note):""}${p.bound_node_unreachable?'<br><span style="color:#e5484d">⚠ 绑定的代理节点连不上（代理池检测）</span>':""}</div></div>
  <button style="font-size:20px;color:var(--muted);padding:4px 8px" onclick="toggleMenu(event,'${p.id}')">⋯</button></div>
  <div id="menu-${p.id}"></div>
  ${p.show_quota?quotaHTML(p):""}
@@ -1709,6 +1810,14 @@ async function saveCustom(id){await act("custom",{id,timezone:val("x-tz"),langua
  hardware_concurrency:val("x-cores"),device_memory:val("x-mem"),
  webgl_renderer:val("x-gl"),user_agent:val("x-ua")});closeSheet();}
 let poolQuery="";
+function healthLabel(n){const h=(S.pool_health||{})[String(n.link||"").split("#")[0]];
+ if(!h||!h.status)return '<span style="color:var(--muted)">未检测</span>';
+ if(h.status===1)return '<span style="color:var(--muted)">检测中…</span>';
+ if(h.status===2)return `<span style="color:#2e9e5b">● 连通${h.millis>=0?" · "+h.millis+"ms":""}</span>`;
+ if(h.status===3)return '<span style="color:#e5484d">● 连不上</span>';
+ return '<span style="color:var(--muted)">未检测</span>';}
+async function togglePoolHealth(){await act("settings",
+ {...S.settings,pool_health_enabled:!S.pool_health_enabled});}
 function renderPool(){const nodes=S.pool.nodes.filter(n=>
  !poolQuery||(n.name+n.link+n.note).toLowerCase().includes(poolQuery.toLowerCase()));
  document.getElementById("main").innerHTML=`
@@ -1724,13 +1833,17 @@ function renderPool(){const nodes=S.pool.nodes.filter(n=>
  <option value="outlook">Outlook · outlook.live.com</option>
  <option value="custom">自定义域名…</option></select>
  <input id="pool-ip-target-custom" placeholder="自定义测速域名" style="display:none;flex:none;width:170px"></div>
+ <div class="toolbar" style="margin-bottom:8px"><span class="small" ${((S.pool_health_summary||[])[1]>0)?'style="color:#e5484d"':""}>
+ 连通性：${(S.pool_health_summary||[0,0,0,0])[0]} 通 · ${(S.pool_health_summary||[0,0,0,0])[1]} 连不上${(S.pool_health_summary||[])[2]?" · 检测中 "+S.pool_health_summary[2]:""}</span>
+ <button class="btn" style="flex:none" onclick="act('pool_health_check',{force:true})">全部检测</button>
+ <button class="btn" style="flex:none" onclick="togglePoolHealth()">自动检测：${S.pool_health_enabled?"开":"关"}</button></div>
  ${S.pool.subscriptions.map(s=>`<div class="rowcard" style="margin-bottom:10px">
  <div class="grow"><b>📡 ${esc(s.name||"订阅")}</b><div class="small">${esc(s.url)}</div></div>
  <button class="btn" onclick="act('pool_sub_refresh',{id:'${s.id}'})">刷新</button>
  <button class="btn danger" onclick="if(confirm('删除订阅及其节点？'))act('pool_delete',{kind:'sub',id:'${s.id}'})">删除</button></div>`).join("")}
  <div class="list">${nodes.length?nodes.map(n=>`<div class="rowcard">
  <div class="grow"><b>${esc(n.name||"未命名节点")}</b>
- <div class="small">${esc(n.link.slice(0,90))}${n.note?"<br>📝 "+esc(n.note):""}</div>
+ <div class="small">${esc(n.link.slice(0,90))}${n.note?"<br>📝 "+esc(n.note):""}<br>${healthLabel(n)}</div>
  <div id="pool-ip-${n.id}"></div></div>
  <button class="btn" onclick="poolTest('${n.id}',this)">⚡ 测速</button>
  <button class="btn" onclick="poolRename('${n.id}')">改名</button>
@@ -1843,6 +1956,10 @@ function openSettings(){const st=S.settings;
  <button class="btn" style="flex:none" onclick="saveSettings({browser_path:val('st-browser')})">保存</button></div>
  <div class="small" style="margin-top:8px">浏览器：${S.browser_found?"已找到":"未找到，请安装 Chrome 或填路径"} ·
  sing-box 核心：${S.core_found?"已就绪":"未下载（节点转发需要）"}<br>数据目录：${esc(S.data_dir)}</div>
+ <label>代理池连通性检测</label>
+ <label class="check"><input type="checkbox" ${S.pool_health_enabled?"checked":""}
+ onchange="act('settings',{...S.settings,pool_health_enabled:this.checked}).then(()=>{closeSheet();openSettings();})">
+ 打开程序自动检测代理池节点，连不上小字提醒</label>
  <label>关于与更新</label>
  <div class="small">千面 Persona v${S.version} · github.com/HuaienYao/Persona</div>
  <div class="sacts" style="justify-content:flex-start">

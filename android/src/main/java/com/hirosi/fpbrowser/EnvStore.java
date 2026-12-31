@@ -29,6 +29,8 @@ public class EnvStore {
     public boolean immersive = true;
     /** Auto-fetch Muse quota after login / page refresh (default on). */
     public boolean autoQuotaEnabled = true;
+    /** Cold-start proxy-pool connectivity auto-check (default on). */
+    public boolean poolHealthEnabled = true;
     /** Floating ball position in px; -1 = default (right edge, middle). */
     public int ballX = -1;
     public int ballY = -1;
@@ -61,6 +63,7 @@ public class EnvStore {
                     AccountLogic.DEFAULT_APPROVAL_KEYWORDS);
             immersive = root.optBoolean("immersive", true);
             autoQuotaEnabled = root.optBoolean("autoQuotaEnabled", true);
+            poolHealthEnabled = root.optBoolean("poolHealthEnabled", true);
             ballX = root.optInt("ballX", -1);
             ballY = root.optInt("ballY", -1);
             JSONArray garr = root.optJSONArray("groups");
@@ -90,6 +93,7 @@ public class EnvStore {
             root.put("approvalKeywords", approvalKeywords);
             root.put("immersive", immersive);
             root.put("autoQuotaEnabled", autoQuotaEnabled);
+            root.put("poolHealthEnabled", poolHealthEnabled);
             root.put("ballX", ballX);
             root.put("ballY", ballY);
             JSONArray garr = new JSONArray();
