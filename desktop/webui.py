@@ -92,6 +92,7 @@ class WebUI:
                        else "允许,批准,Allow,Approve")
         self.approval_keywords = str(
             self.config.get("approval_keywords") or default_kws)
+        self._quota_inflight = set()  # 正在刷新额度的账号，防叠开后台标签
         self.approval_history = []
         self.auto_approved_counts = {}
         self.last_auto_approved = {}
@@ -441,9 +442,25 @@ class WebUI:
         return port
 
     def quota_refresh(self, p):
-        """CDP 后台标签白名单导航读额度。成功返回解析 dict。"""
+        """CDP 后台标签白名单导航读额度。成功返回解析 dict。
+
+        标签必须是不激活的后台标签（new_background_tab）：旧版用
+        /json/new 建前台标签，Mac 上每 10 分钟自动刷新就把
+        muse.ai 切到用户眼前。同一账号同时只跑一个刷新。
+        """
+        with self.lock:
+            if p["id"] in self._quota_inflight:
+                raise ValueError("额度刷新进行中，稍后再试")
+            self._quota_inflight.add(p["id"])
+        try:
+            return self._quota_refresh_inner(p)
+        finally:
+            with self.lock:
+                self._quota_inflight.discard(p["id"])
+
+    def _quota_refresh_inner(self, p):
         port = self._cdp_port(p)
-        tab = cdp.new_tab(port, "https://muse.ai/")
+        tab = cdp.new_background_tab(port, "https://muse.ai/")
         tab_id = tab.get("id")
         try:
             client = cdp.CDPClient(tab["webSocketDebuggerUrl"])
@@ -466,11 +483,17 @@ class WebUI:
             finally:
                 client.close()
         finally:
+            # 无论成功失败都关后台标签，关不掉隔半秒再试一次，
+            # 不给用户留一个自己冒出来的 muse.ai 标签。
             if tab_id:
-                try:
-                    cdp.close_tab(port, tab_id)
-                except Exception:
-                    pass
+                for attempt in range(2):
+                    try:
+                        if cdp.close_tab(port, tab_id):
+                            break
+                    except Exception:
+                        pass
+                    if attempt == 0:
+                        time.sleep(0.5)
 
     def act_quota_refresh(self, v):
         with self.lock:

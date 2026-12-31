@@ -442,6 +442,8 @@ def page_targets(port, timeout=3):
 def new_tab(port, url, timeout=5):
     """新建标签页打开 url，返回新 target dict。
 
+    注意：/json/new 建的是前台激活标签，浏览器会切过去打扰用户；
+    后台任务（如额度刷新）请用 new_background_tab，不要用这个。
     新版 Chrome 要求 PUT /json/new?{url}，旧版只认 GET，PUT 非 200
     时回退 GET。
     """
@@ -454,11 +456,84 @@ def new_tab(port, url, timeout=5):
     return body
 
 
+def browser_ws_url(port, timeout=3):
+    """GET /json/version 取浏览器级 webSocketDebuggerUrl，没有返回 None。"""
+    try:
+        status, body = _http_request(port, "GET", "/json/version", timeout)
+    except CDPError:
+        return None
+    if status == 200 and isinstance(body, dict):
+        ws = body.get("webSocketDebuggerUrl")
+        if ws:
+            return str(ws)
+    return None
+
+
+def _browser_call(port, method, params, timeout=5):
+    """经浏览器级 CDP 连接发一条命令（如 Target.createTarget）。"""
+    ws = browser_ws_url(port, timeout=min(timeout, 3))
+    if not ws:
+        raise CDPError("拿不到浏览器级 CDP 地址（/json/version 无 "
+                       "webSocketDebuggerUrl）")
+    client = CDPClient(ws, timeout=timeout)
+    try:
+        return client.call(method, params, timeout=timeout)
+    finally:
+        client.close()
+
+
+def new_background_tab(port, url, timeout=5):
+    """新建不激活的后台标签打开 url，返回 target dict（含 ws 地址）。
+
+    走浏览器级 Target.createTarget(background=True)：标签在后台
+    创建、不抢焦点、不切到前台（Mac 上 /json/new 会把窗口切过去）。
+    失败直接抛 CDPError，绝不回退 /json/new 前台标签打扰用户；
+    已创建但拿不到 ws 地址时先关掉再抛，不留残留标签。
+    """
+    result = _browser_call(
+        port, "Target.createTarget",
+        {"url": str(url), "background": True}, timeout=timeout)
+    target_id = result.get("targetId") if isinstance(result, dict) else None
+    if not target_id:
+        raise CDPError(f"Target.createTarget 未返回 targetId: {result!r:.200}")
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            for t in list_targets(port, timeout=3):
+                if (isinstance(t, dict) and t.get("id") == target_id
+                        and t.get("webSocketDebuggerUrl")):
+                    return t
+            if time.monotonic() >= deadline:
+                raise CDPError("后台标签已创建但一直拿不到调试地址")
+            time.sleep(0.2)
+    except BaseException:
+        try:
+            close_tab(port, target_id)
+        except Exception:
+            pass
+        raise
+
+
 def close_tab(port, target_id, timeout=3):
-    """关闭 target_id 对应的标签页；成功 True，HTTP 非 200 返回 False。"""
-    path = "/json/close/" + quote(str(target_id), safe="")
-    status, _body = _http_request(port, "GET", path, timeout)
-    return status == 200
+    """关闭 target_id 对应的标签页；成功 True，否则 False。
+
+    先走浏览器级 Target.closeTarget（对后台标签同样有效），
+    不行再回退 HTTP /json/close，双通道确保不留残留标签。
+    """
+    try:
+        result = _browser_call(
+            port, "Target.closeTarget", {"targetId": str(target_id)},
+            timeout=timeout)
+        if isinstance(result, dict) and result.get("success"):
+            return True
+    except Exception:
+        pass
+    try:
+        path = "/json/close/" + quote(str(target_id), safe="")
+        status, _body = _http_request(port, "GET", path, timeout)
+        return status == 200
+    except Exception:
+        return False
 
 
 def is_alive(port, timeout=0.5):

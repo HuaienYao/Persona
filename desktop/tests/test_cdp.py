@@ -346,6 +346,64 @@ class HttpHelpersTest(unittest.TestCase):
         self.assertFalse(cdp.is_alive(dead_port, timeout=0.3))
 
 
+class BackgroundTabTest(unittest.TestCase):
+    """额度刷新后台标签：不激活、不回退前台 /json/new、失败清理。"""
+
+    def setUp(self):
+        self.calls = []
+        self.closed = []
+        self._orig = (cdp.browser_ws_url, cdp.CDPClient,
+                      cdp.list_targets, cdp._http_request)
+        outer = self
+
+        class FakeBrowserClient:
+            def __init__(self, ws_url, timeout=10):
+                outer.calls.append(("connect", ws_url))
+
+            def call(self, method, params=None, timeout=10):
+                outer.calls.append((method, params))
+                if method == "Target.createTarget":
+                    return {"targetId": "BG1"}
+                if method == "Target.closeTarget":
+                    outer.closed.append(params["targetId"])
+                    return {"success": True}
+                return {}
+
+            def close(self):
+                pass
+
+        cdp.browser_ws_url = lambda port, timeout=3: "ws://127.0.0.1/devtools/browser/x"
+        cdp.CDPClient = FakeBrowserClient
+        cdp.list_targets = lambda port, timeout=3: [
+            {"id": "BG1", "type": "page", "url": "https://muse.ai/",
+             "webSocketDebuggerUrl": "ws://127.0.0.1/devtools/page/BG1"}]
+        cdp._http_request = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("后台标签不应走 HTTP /json/new"))
+
+    def tearDown(self):
+        (cdp.browser_ws_url, cdp.CDPClient,
+         cdp.list_targets, cdp._http_request) = self._orig
+
+    def test_creates_background_target(self):
+        tab = cdp.new_background_tab(9222, "https://muse.ai/")
+        self.assertEqual(tab["id"], "BG1")
+        create = [c for c in self.calls if c[0] == "Target.createTarget"]
+        self.assertEqual(len(create), 1)
+        self.assertTrue(create[0][1]["background"])
+        self.assertEqual(create[0][1]["url"], "https://muse.ai/")
+
+    def test_no_ws_cleans_up_and_raises(self):
+        cdp.list_targets = lambda port, timeout=3: [
+            {"id": "BG1", "type": "page", "url": "https://muse.ai/"}]
+        with self.assertRaises(cdp.CDPError):
+            cdp.new_background_tab(9222, "https://muse.ai/", timeout=0.3)
+        self.assertEqual(self.closed, ["BG1"])
+
+    def test_close_tab_via_target_close(self):
+        self.assertTrue(cdp.close_tab(9222, "BG1"))
+        self.assertEqual(self.closed, ["BG1"])
+
+
 class ParseUsageTextTest(unittest.TestCase):
     def test_chinese_full(self):
         got = cdp.parse_usage_text(

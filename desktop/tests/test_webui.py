@@ -52,6 +52,47 @@ class WebUITest(unittest.TestCase):
         r = self.ui.act_group_broadcast({"id": g["id"], "text": "广播"})
         self.assertFalse(r["results"][0]["ok"])
 
+    def test_quota_refresh_background_tab_and_cleanup(self):
+        # 回归：Mac 上额度自动刷新曾用 /json/new 建前台标签，
+        # 每 10 分钟把 muse.ai 切到眼前。必须走后台标签且必关。
+        d = self.ui.act_create({"name": "A", "platform": "Muse"})
+        p = self.ui.store.profiles[0]
+        self.ui.running[p["id"]] = 19222
+        events = []
+
+        class FakeClient:
+            def __init__(self, ws_url):
+                events.append(("client", ws_url))
+
+            def evaluate(self, expr, timeout=10):
+                raise RuntimeError("页面没加载完")
+
+            def close(self):
+                events.append(("client_close",))
+
+        orig = (webui.cdp.is_alive, webui.cdp.new_background_tab,
+                webui.cdp.new_tab, webui.cdp.close_tab,
+                webui.cdp.CDPClient)
+        webui.cdp.is_alive = lambda port: True
+        webui.cdp.new_background_tab = lambda port, url: (
+            events.append(("bg_tab", url)) or
+            {"id": "BG1", "webSocketDebuggerUrl": "ws://127.0.0.1/BG1"})
+        webui.cdp.new_tab = lambda port, url: (_ for _ in ()).throw(
+            AssertionError("额度刷新不应建前台标签"))
+        webui.cdp.close_tab = lambda port, tid: (
+            events.append(("close_tab", tid)) or True)
+        webui.cdp.CDPClient = FakeClient
+        try:
+            with self.assertRaises(RuntimeError):
+                self.ui.quota_refresh(p)
+        finally:
+            (webui.cdp.is_alive, webui.cdp.new_background_tab,
+             webui.cdp.new_tab, webui.cdp.close_tab,
+             webui.cdp.CDPClient) = orig
+        self.assertIn(("bg_tab", "https://muse.ai/"), events)
+        self.assertIn(("close_tab", "BG1"), events)
+        self.assertNotIn(p["id"], self.ui._quota_inflight)
+
     def test_export_import_roundtrip(self):
         self.ui.act_create({"name": "A", "platform": "Gemini"})
         out = self.ui.act_export({"password": "pw123456"})
