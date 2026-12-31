@@ -115,6 +115,34 @@ public final class AccountLogic {
     }
 
     /**
+     * Quota UI only makes sense for AI platforms (Muse / Gemini /
+     * ChatGPT presets). Custom/other accounts hide every quota element
+     * (card bar, board, menu entries, auto-fetch); stored quota data
+     * is kept untouched and reappears if the account is switched back
+     * to an AI platform. An explicit non-preset tag always wins; only
+     * old accounts with an empty tag are recognised by their AI home /
+     * last URL (same compat rule as isMuseAccount).
+     */
+    public static boolean showQuota(Env e) {
+        if (e == null) return false;
+        String tag = e.platformTag == null ? "" : e.platformTag.trim();
+        if (!tag.isEmpty()) return isPresetPlatform(tag);
+        return isAiUrl(e.homeUrl) || isAiUrl(e.lastUrl)
+                || isMuseUrl(e.quotaUrl);
+    }
+
+    /** AI platform home URLs (for empty-tag old accounts). */
+    public static boolean isAiUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim().toLowerCase(Locale.ROOT);
+        return isMuseUrl(u)
+                || u.startsWith("https://gemini.google.com/")
+                || u.equals("https://gemini.google.com")
+                || u.startsWith("https://chatgpt.com/")
+                || u.equals("https://chatgpt.com");
+    }
+
+    /**
      * Apply a preset: label + home + quota unit + preset quota page.
      * A quota URL the user typed themselves is never overwritten; an
      * empty one (or another platform's preset) follows the preset.
@@ -356,6 +384,7 @@ public final class AccountLogic {
 
     /** Low-quota warning: at/below user threshold, or under 10% of total. */
     public static boolean quotaLow(Env e) {
+        if (!showQuota(e)) return false; // non-AI accounts: no quota UI
         double rem = effectiveRemaining(e);
         if (rem < 0) return false;
         if (e.quotaThreshold >= 0 && rem <= e.quotaThreshold) return true;

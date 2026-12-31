@@ -30,6 +30,10 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertFalse(updatecheck.is_newer("v0.5.4", "0.5.4"))
         self.assertFalse(updatecheck.is_newer("0.5.3", "0.5.4"))
         self.assertFalse(updatecheck.is_newer("abc", "0.5.4"))
+        self.assertTrue(updatecheck.is_newer("0.5.4.1", "0.5.4"))
+        self.assertFalse(updatecheck.is_newer("0.5.4", "0.5.4.1"))
+        self.assertFalse(updatecheck.is_newer("v0.5.4.1", "0.5.4.1"))
+        self.assertTrue(updatecheck.is_newer("0.5.5", "0.5.4.9"))
 
     def test_parse(self):
         r = updatecheck.parse_latest(JSON)

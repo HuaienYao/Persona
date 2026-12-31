@@ -162,21 +162,45 @@ class GroupsSyncTest(unittest.TestCase):
 class QuotaLogicTest(unittest.TestCase):
     def test_low_by_threshold(self):
         self.assertTrue(app.quota_low(
-            {"quota_remaining": 10, "quota_threshold": 10}))
+            {"platform_tag": "Muse",
+             "quota_remaining": 10, "quota_threshold": 10}))
         self.assertFalse(app.quota_low(
-            {"quota_remaining": 11, "quota_threshold": 10}))
+            {"platform_tag": "Muse",
+             "quota_remaining": 11, "quota_threshold": 10}))
 
     def test_low_by_ratio(self):
         self.assertTrue(app.quota_low(
-            {"quota_remaining": 9, "quota_total": 100}))
+            {"platform_tag": "Gemini",
+             "quota_remaining": 9, "quota_total": 100}))
         self.assertFalse(app.quota_low(
-            {"quota_remaining": 10, "quota_total": 100}))  # 恰好 10% 不算
+            {"platform_tag": "Gemini",
+             "quota_remaining": 10, "quota_total": 100}))  # 恰好 10% 不算
 
     def test_low_derived_remaining(self):
-        p = {"quota_remaining": -1, "quota_used": 95, "quota_total": 100}
+        p = {"platform_tag": "ChatGPT", "quota_remaining": -1,
+             "quota_used": 95, "quota_total": 100}
         self.assertEqual(app.quota_effective_remaining(p), 5)
         self.assertTrue(app.quota_low(p))
         self.assertIn("推导", app.quota_summary(p))
+
+    def test_show_quota_only_ai_platforms(self):
+        for tag in ("Muse", "Gemini", "ChatGPT"):
+            self.assertTrue(app.show_quota({"platform_tag": tag}))
+        custom = {"platform_tag": "微博", "home_url": "https://weibo.com/",
+                  "quota_remaining": 1, "quota_total": 100}
+        self.assertFalse(app.show_quota(custom))
+        self.assertFalse(app.quota_low(custom))
+        self.assertEqual(custom["quota_remaining"], 1)  # 数据保留
+        custom["platform_tag"] = "Muse"
+        self.assertTrue(app.show_quota(custom))
+        self.assertTrue(app.quota_low(custom))
+        self.assertTrue(app.show_quota(
+            {"platform_tag": "", "home_url": "https://chatgpt.com/"}))
+        self.assertFalse(app.show_quota(
+            {"platform_tag": "", "home_url": "https://example.com/"}))
+        self.assertFalse(app.show_quota(
+            {"platform_tag": "自定义站",
+             "home_url": "https://muse.ai/"}))
 
     def test_unset_not_low(self):
         self.assertFalse(app.quota_low({}))

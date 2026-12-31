@@ -285,8 +285,8 @@ public final class Strings {
         put("quota_board_low", " · %d 个额度将耗尽", " · %d running low");
         put("quota_board_hint", "\nMuse 登录后自动获取，刷新/切回账号自动更新；点卡片可手动校准。",
                 "\nAuto-fetched after Muse login and on refresh/switch-back; tap a card to calibrate manually.");
-        put("quota_board_empty", "还没有账号，先新建账号再录额度。",
-                "No accounts yet — create one first, then record quota.");
+        put("quota_board_empty", "没有 AI 平台账号（Muse / Gemini / ChatGPT）；自定义账号不显示额度。",
+                "No AI-platform accounts (Muse / Gemini / ChatGPT); custom accounts have no quota.");
         put("quota_of", "额度 · %s", "Quota · %s");
         put("save_and_fetch", "保存并抓取", "Save & fetch");
         put("quota_saved", "额度已保存", "Quota saved");

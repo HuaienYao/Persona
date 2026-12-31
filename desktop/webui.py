@@ -93,6 +93,7 @@ class WebUI:
         return {
             "id": p["id"], "uuid": p.get("uuid", ""), "name": p["name"],
             "platform": (p.get("platform_tag") or "").strip(),
+            "show_quota": A.show_quota(p),
             "group": (p.get("group") or "").strip(),
             "note": p.get("notes") or "",
             "pinned": bool(p.get("pinned")),
@@ -399,6 +400,8 @@ class WebUI:
     def act_quota_refresh(self, v):
         with self.lock:
             p = self._get(v.get("id"))
+        if not A.show_quota(p):
+            raise ValueError("自定义/非 AI 平台账号不显示额度")
         try:
             parsed = self.quota_refresh(p)
         except Exception:
@@ -808,7 +811,8 @@ class WebUI:
                 continue
             with self.lock:
                 targets = [p for p in self.store.profiles
-                           if (p.get("platform_tag") or "") == "Muse"
+                           if A.show_quota(p)
+                           and (p.get("platform_tag") or "") == "Muse"
                            and p["id"] in self.running
                            and _now_ms() - (p.get("quota_updated_at") or 0)
                            > 10 * 60 * 1000]
@@ -1376,7 +1380,7 @@ function filtered(){let ps=S.profiles.filter(p=>{
  const hit=!q||(p.name+p.note+p.group+p.platform).toLowerCase().includes(q);
  return plat&&grp&&hit;});
  if(sortBy==="name")ps.sort((a,b)=>a.name.localeCompare(b.name));
- else if(sortBy==="quota")ps.sort((a,b)=>(a.quota.pct??999)-(b.quota.pct??999));
+ else if(sortBy==="quota")ps.sort((a,b)=>((a.show_quota?a.quota.pct:null)??999)-((b.show_quota?b.quota.pct:null)??999));
  else ps.sort((a,b)=>(b.pinned-a.pinned)||(b.last_active_at-a.last_active_at));
  return ps;}
 function renderAccounts(){const groups=[...new Set(S.profiles.map(p=>p.group).filter(Boolean))];
@@ -1406,17 +1410,17 @@ function cardHTML(p){const col=PCOLOR[p.platform]||"linear-gradient(135deg,var(-
  <div class="meta">${esc(p.timezone)} · ${esc(p.language)}<br>${esc(p.proxy_display)}${p.note?"<br>📝 "+esc(p.note):""}</div></div>
  <button style="font-size:20px;color:var(--muted);padding:4px 8px" onclick="toggleMenu(event,'${p.id}')">⋯</button></div>
  <div id="menu-${p.id}"></div>
- ${quotaHTML(p)}
+ ${p.show_quota?quotaHTML(p):""}
  <div class="cacts"><button class="btn primary" onclick="act('launch',{id:'${p.id}'})">${t("launch")}</button>
  <button class="btn" onclick="openAccount('${p.id}')">${t("edit")}</button>
- <button class="btn" onclick="refreshQuota('${p.id}',this)">↻ 额度</button></div></div>`;}
+ ${p.show_quota?`<button class="btn" onclick="refreshQuota('${p.id}',this)">↻ 额度</button>`:""}</div></div>`;}
 function toggleMenu(ev,id){ev.stopPropagation();const p=S.profiles.find(x=>x.id===id);
  const el=document.getElementById("menu-"+id);
  if(el.innerHTML){el.innerHTML="";return;}
  document.querySelectorAll("[id^=menu-]").forEach(m=>m.innerHTML="");
  el.innerHTML=`<div class="menu">
  <button onclick="act('pin',{id:'${id}'})">${p.pinned?"取消置顶":"📌 置顶"}</button>
- <button onclick="openQuota('${id}')">额度录入</button>
+ ${p.show_quota?`<button onclick="openQuota('${id}')">额度录入</button>`:""}
  <button onclick="openCustom('${id}')">环境信息（高级）</button>
  <button onclick="openCookie('${id}')">导入 Cookie</button>
  <button onclick="act('launch',{id:'${id}',check:'ippure'})">打开 IPPure 检测</button>
@@ -1612,12 +1616,12 @@ async function ipCheck(inputId,outId,btn){const direct=!val(inputId).trim();
  :`<div class="result err ip-error">测速失败：${esc(e.message)}（未直连，不漏本机 IP）</div>`;}
  finally{stop();scrollIpIntoView(out,false);}
  btn.disabled=false;btn.textContent="⚡ 测速查 IP";}
-function renderQuota(){const ps=[...S.profiles].sort((a,b)=>(a.quota.pct??999)-(b.quota.pct??999));
+function renderQuota(){const ps=S.profiles.filter(p=>p.show_quota).sort((a,b)=>(a.quota.pct??999)-(b.quota.pct??999));
  const low=ps.filter(p=>p.quota.low||(p.quota.pct!==null&&p.quota.pct<10)).length;
  document.getElementById("main").innerHTML=`
  <div class="rowcard" style="margin-bottom:16px;background:linear-gradient(120deg,var(--accent),var(--accent2));color:#fff">
  <div class="grow"><b style="font-size:17px">额度看板</b><div style="opacity:.9;font-size:13px">
- ${ps.length} 个账号 · ${low} 个将耗尽 · Muse 账号运行中自动刷新（白名单导航读使用情况）</div></div></div>
+ ${ps.length} 个 AI 平台账号 · ${low} 个将耗尽 · Muse 账号运行中自动刷新（白名单导航读使用情况）· 自定义账号不显示额度</div></div></div>
  <div class="grid">${ps.map(p=>`<div class="card"><div class="crow">
  <div class="avatar" style="background:${PCOLOR[p.platform]||"var(--accent)"}">${esc(p.name[0].toUpperCase())}</div>
  <div style="flex:1"><div class="cname">${esc(p.name)} ${p.platform?`<span class="tag">${esc(p.platform)}</span>`:""}</div>

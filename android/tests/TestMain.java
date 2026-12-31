@@ -794,6 +794,34 @@ public class TestMain {
         q.quotaThreshold = 60;
         check("quota low by threshold", AccountLogic.quotaLow(q));
         check("quota summary unit", AccountLogic.quotaSummary(q).contains("%"));
+        // non-AI platforms hide quota entirely (v0.5.4.1)
+        Env ai = Env.createRandom("AI号");
+        for (String tag : new String[]{"Muse", "Gemini", "ChatGPT"}) {
+            ai.platformTag = tag;
+            check("show quota " + tag, AccountLogic.showQuota(ai));
+        }
+        Env custom = Env.createRandom("自定义号");
+        custom.platformTag = "微博";
+        custom.homeUrl = "https://weibo.com/";
+        custom.quotaTotal = 100; custom.quotaUsed = 99;
+        check("custom hides quota", !AccountLogic.showQuota(custom));
+        check("custom quota not low", !AccountLogic.quotaLow(custom));
+        check("custom quota data kept", custom.quotaUsed == 99);
+        custom.platformTag = "Muse";
+        check("back to AI shows quota again",
+                AccountLogic.showQuota(custom) && AccountLogic.quotaLow(custom));
+        Env legacyAi = Env.createRandom("老AI号");
+        legacyAi.platformTag = ""; legacyAi.homeUrl = "https://chatgpt.com/";
+        legacyAi.lastUrl = ""; legacyAi.quotaUrl = "";
+        check("empty tag AI url shows quota", AccountLogic.showQuota(legacyAi));
+        legacyAi.homeUrl = "https://example.com/";
+        check("empty tag custom url hides quota",
+                !AccountLogic.showQuota(legacyAi));
+        Env explicit = Env.createRandom("明确自定义");
+        explicit.platformTag = "自定义站";
+        explicit.homeUrl = "https://muse.ai/";
+        check("explicit custom tag wins over AI url",
+                !AccountLogic.showQuota(explicit));
 
         // quota extraction rules on local HTML samples
         String html = "<html><body><div class='usage'>已用 80%</div>"
@@ -1637,6 +1665,10 @@ public class TestMain {
         check("older not newer", !UpdateCheck.isNewer("0.5.3", "0.5.4"));
         check("patch pad", UpdateCheck.isNewer("0.6", "0.5.9"));
         check("garbage not newer", !UpdateCheck.isNewer("abc", "0.5.4"));
+        check("four-segment newer", UpdateCheck.isNewer("0.5.4.1", "0.5.4"));
+        check("four-segment older", !UpdateCheck.isNewer("0.5.4", "0.5.4.1"));
+        check("four-segment equal", !UpdateCheck.isNewer("v0.5.4.1", "0.5.4.1"));
+        check("four-segment vs minor", UpdateCheck.isNewer("0.5.5", "0.5.4.9"));
         eq("full asset", UpdateCheck.assetNameFor("full"),
                 "android-fingerprint-browser-full.apk");
         eq("lite asset", UpdateCheck.assetNameFor("lite"),

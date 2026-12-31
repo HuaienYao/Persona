@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-千面 Persona（电脑版 v0.5.4，Qianmian）
+千面 Persona（电脑版 v0.5.4.1，Qianmian）
 
 用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 为每个账号创建一个相互隔离的浏览器环境：
@@ -39,7 +39,7 @@ import nodeparse  # noqa: E402
 import proxypool  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
-APP_VERSION = "0.5.4"
+APP_VERSION = "0.5.4.1"
 DEFAULT_CHROME_MAJOR = 156
 
 
@@ -706,8 +706,35 @@ def quota_effective_remaining(profile):
     return None
 
 
+AI_HOME_PREFIXES = ("https://muse.ai/", "https://muse.ai",
+                    "https://www.muse.ai/",
+                    "https://gemini.google.com/",
+                    "https://gemini.google.com",
+                    "https://chatgpt.com/", "https://chatgpt.com")
+
+
+def show_quota(profile):
+    """额度只对 AI 平台（Muse / Gemini / ChatGPT 预设）显示。
+
+    自定义/其他账号隐藏全部额度元素（卡片、看板、菜单、自动抓取），
+    已存额度数据保留，切回 AI 平台恢复显示。明确的非预设标签优先；
+    只有空标签的老账号才按主页/起始页的 AI 网址识别。
+    """
+    tag = (profile.get("platform_tag") or "").strip()
+    if tag:
+        return tag in PLATFORM_PRESETS
+    for key in ("home_url", "start_url"):
+        url = (profile.get(key) or "").strip().lower()
+        if url.startswith(AI_HOME_PREFIXES):
+            return True
+    return (profile.get("quota_url") or "").strip().lower().startswith(
+        ("https://muse.ai/", "https://muse.ai"))
+
+
 def quota_low(profile):
     """额度将耗尽：有效剩余 <= 阈值（阈值已设置），或剩余占比 < 10%。"""
+    if not show_quota(profile):
+        return False
     remaining = quota_effective_remaining(profile)
     if remaining is None:
         return False
@@ -793,8 +820,8 @@ def profile_list_label(profile):
     if note:
         label += f" · {note}"
     label += approval_badge(profile)
-    if quota_effective_remaining(profile) is not None \
-            or _quota_num(profile, "quota_total") >= 0:
+    if show_quota(profile) and (quota_effective_remaining(profile) is not None
+            or _quota_num(profile, "quota_total") >= 0):
         label += " · " + quota_summary(profile).removeprefix("额度 ")
     return label
 
@@ -1855,13 +1882,16 @@ def profile_summary(profile):
     last_active = fmt_ms(profile.get("last_active_at"))
     if last_active:
         account_line += f"  最近活跃: {last_active}"
-    quota_line = f"  {quota_summary(profile)}"
-    if profile.get("quota_note"):
-        quota_line += f"（{profile['quota_note']}）"
+    quota_line = ""
+    if show_quota(profile):
+        quota_line = f"  {quota_summary(profile)}"
+        if profile.get("quota_note"):
+            quota_line += f"（{profile['quota_note']}）"
+        quota_line += "\n"
     return (
         f"{profile['name']}  [{profile['id']}]\n"
         f"{account_line}\n"
-        f"{quota_line}\n"
+        f"{quota_line}"
         f"  地区: {region.get('label', fp['region'])}  语言: {fp['language']}  "
         f"时区: {fp['timezone']}\n"
         f"  系统: {fp['ua_platform']}  Chrome {fp['chrome_major']}  "
@@ -2272,9 +2302,11 @@ def cli(argv):
             if not args.profile:
                 if has_setter:
                     raise ValueError("设置额度要指定环境名，如 quota 账号1 --remaining 30")
-                low = [p for p in store.profiles if quota_low(p)]
-                print(f"账号总数 {len(store.profiles)}，额度将耗尽 {len(low)} 个")
-                for p in sorted_profiles(store.profiles):
+                ai = [p for p in store.profiles if show_quota(p)]
+                low = [p for p in ai if quota_low(p)]
+                print(f"AI 平台账号 {len(ai)} 个，额度将耗尽 {len(low)} 个"
+                      "（自定义账号不显示额度）")
+                for p in sorted_profiles(ai):
                     print(f"{profile_list_label(p)}"
                           + (f"（{p['quota_note']}）" if p.get("quota_note") else ""))
                 return 0
@@ -3717,11 +3749,13 @@ def run_gui_tk(data_root=None, browser_path=None):
 
         def refresh_dash(select_id=None):
             dash_displayed.clear()
-            dash_displayed.extend(sorted_profiles(store.profiles))
-            low = [p for p in store.profiles if quota_low(p)]
-            pending = [p for p in store.profiles
+            dash_displayed.extend(sorted_profiles(
+                [p for p in store.profiles if show_quota(p)]))
+            low = [p for p in dash_displayed if quota_low(p)]
+            pending = [p for p in dash_displayed
                        if (p.get("approval_pending_at") or 0) > 0]
-            header_var.set(f"账号总数 {len(store.profiles)}，"
+            header_var.set(f"AI 平台账号 {len(dash_displayed)} 个"
+                           "（自定义账号不显示额度），"
                            f"额度将耗尽 {len(low)} 个"
                            + ("（⚠ 标红）" if low else "")
                            + (f"，⏳待审批 {len(pending)} 个（请手动处理）"

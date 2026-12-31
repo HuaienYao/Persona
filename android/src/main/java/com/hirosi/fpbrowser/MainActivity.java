@@ -1888,7 +1888,7 @@ public class MainActivity extends Activity {
             headRow.addView(chip(t("pending_approval"), 0xFFE5484D, true));
         }
         head.addView(headRow);
-        if (current != null) {
+        if (current != null && AccountLogic.showQuota(current)) {
             LinearLayout q = quotaBarView(current, true);
             // recolour quota texts for gradient bg
             for (int i = 0; i < q.getChildCount(); i++) {
@@ -2004,10 +2004,12 @@ public class MainActivity extends Activity {
             if (dlg[0] != null) dlg[0].dismiss();
             showBookmarks();
         }));
-        grid3.addView(iconTile("sparkle", t("refresh_quota"), () -> {
-            if (dlg[0] != null) dlg[0].dismiss();
-            if (current != null) manualQuotaRefresh(current);
-        }));
+        if (current == null || AccountLogic.showQuota(current)) {
+            grid3.addView(iconTile("sparkle", t("refresh_quota"), () -> {
+                if (dlg[0] != null) dlg[0].dismiss();
+                if (current != null) manualQuotaRefresh(current);
+            }));
+        }
         grid3.addView(iconTile("dots", t("more_menu"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showMenu();
@@ -2224,13 +2226,15 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         card.addView(row);
 
-        LinearLayout qBox = quotaBarView(e, true);
-        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        qLp.setMargins(0, dp(12), 0, 0);
-        qBox.setLayoutParams(qLp);
-        card.addView(qBox);
+        if (AccountLogic.showQuota(e)) {
+            LinearLayout qBox = quotaBarView(e, true);
+            LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            qLp.setMargins(0, dp(12), 0, 0);
+            qBox.setLayoutParams(qLp);
+            card.addView(qBox);
+        }
         TextView meta = text("◷ " + e.timezone + "   文 " + e.language
                 + "   ⤴ " + proxyLabel(e)
                 + "", 
@@ -2824,7 +2828,9 @@ public class MainActivity extends Activity {
                 .append(" · ").append(proxyLabel(e));
         String domain = domainOf(e.lastUrl);
         if (!domain.isEmpty()) sb.append(" · ").append(domain);
-        sb.append("\n").append(AccountLogic.quotaSummary(e));
+        if (AccountLogic.showQuota(e)) {
+            sb.append("\n").append(AccountLogic.quotaSummary(e));
+        }
         if (e.lastActiveAt > 0) {
             sb.append(" · 最近活跃 ").append(new java.text.SimpleDateFormat(
                     "MM-dd HH:mm", java.util.Locale.ROOT)
@@ -2863,26 +2869,31 @@ public class MainActivity extends Activity {
                 + " · " + proxyLabel(e), 11, cMuted(), false));
         hRow.addView(hCol);
         header.addView(hRow);
-        LinearLayout q = quotaBarView(e, true);
-        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        qLp.setMargins(0, dp(10), 0, 0);
-        q.setLayoutParams(qLp);
-        header.addView(q);
+        if (AccountLogic.showQuota(e)) {
+            LinearLayout q = quotaBarView(e, true);
+            LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            qLp.setMargins(0, dp(10), 0, 0);
+            q.setLayoutParams(qLp);
+            header.addView(q);
+        }
 
         List<MenuGroup> groups = new ArrayList<>();
-        groups.add(new MenuGroup(t("account_actions"))
+        MenuGroup actions = new MenuGroup(t("account_actions"))
                 .add("home", t("open_account_home"),
                         AccountLogic.effectiveHomeUrl(e).isEmpty()
                                 ? t("no_home_yet") : AccountLogic.effectiveHomeUrl(e),
                         () -> openAccountHome(e))
                 .add("edit", t("edit_account"), t("edit_account_sub"),
-                        () -> showEditEnv(e))
-                .add("gauge", t("quota_entry"),
-                        t(AccountLogic.isMuseAccount(e)
-                                ? "quota_entry_muse_sub" : "quota_entry_sub"),
-                        () -> showQuotaEdit(e))
+                        () -> showEditEnv(e));
+        if (AccountLogic.showQuota(e)) {
+            actions.add("gauge", t("quota_entry"),
+                    t(AccountLogic.isMuseAccount(e)
+                            ? "quota_entry_muse_sub" : "quota_entry_sub"),
+                    () -> showQuotaEdit(e));
+        }
+        groups.add(actions
                 .addBadge("pin", t(e.pinned ? "unpin" : "pinned"),
                         t("pin_sub"),
                         e.pinned ? t("pinned") : null, () -> {
@@ -3297,7 +3308,27 @@ public class MainActivity extends Activity {
                 e.quotaThreshold < 0 ? "" : trimNum(e.quotaThreshold));
         TextView quotaHint = tipText("");
         quotaHint.setText(AccountLogic.quotaPageHint(e.platformTag));
+        // Quota section only for AI platforms; hidden for custom/other.
+        // Inputs keep their values while hidden, so stored quota data
+        // survives a switch to custom and back.
+        LinearLayout quotaSection = vertical(
+                label(en() ? "—— Quota ——" : "—— 额度 ——"),
+                label(en() ? "Remaining" : "剩余"), quotaRemInput,
+                label(en() ? "Used" : "已用"), quotaUsedInput,
+                label(en() ? "Total" : "总额"), quotaTotalInput,
+                label(en() ? "Unit" : "单位"), quotaUnitInput,
+                label(en() ? "Reset time" : "重置时间"), quotaResetInput,
+                label(en() ? "Note" : "备注"), quotaNoteInput,
+                label(en() ? "—— Auto-extraction ——" : "—— 自动提取规则 ——"),
+                quotaHint,
+                label(en() ? "Quota page URL" : "额度页 URL"), quotaUrlInput,
+                label(en() ? "Extraction CSS selector" : "提取选择器 CSS"), quotaSelectorInput,
+                label(en() ? "Extraction regex" : "提取正则"), quotaRegexInput,
+                label(en() ? "Low-quota alert threshold" : "低额度提醒阈值"), quotaThresholdInput);
+        quotaSection.setVisibility(AccountLogic.showQuota(e)
+                ? View.VISIBLE : View.GONE);
         PlatformPicker platformPicker = new PlatformPicker(presetIdx, pos -> {
+            quotaSection.setVisibility(pos < 3 ? View.VISIBLE : View.GONE);
             if (pos < 3) {
                 platformInput.setText(AccountLogic.PLATFORM_PRESETS[pos][0]);
                 homeInput.setText(AccountLogic.PLATFORM_PRESETS[pos][1]);
@@ -3310,6 +3341,18 @@ public class MainActivity extends Activity {
                 }
                 quotaHint.setText(AccountLogic.quotaPageHint(
                         AccountLogic.PLATFORM_PRESETS[pos][0]));
+            }
+        });
+        platformInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                String tag = s.toString().trim();
+                if (AccountLogic.isPresetPlatform(tag)) {
+                    quotaSection.setVisibility(View.VISIBLE);
+                } else if (!tag.isEmpty()) {
+                    quotaSection.setVisibility(View.GONE);
+                }
             }
         });
 
@@ -3545,19 +3588,7 @@ public class MainActivity extends Activity {
                 label(en() ? "Platform preset" : "平台预设"), platformPicker.view,
                 label(en() ? "Platform tag" : "平台标签"), platformInput,
                 label(en() ? "Account home URL" : "账号首页 URL"), homeInput, pinnedBox,
-                label(en() ? "—— Quota ——" : "—— 额度 ——"),
-                label(en() ? "Remaining" : "剩余"), quotaRemInput,
-                label(en() ? "Used" : "已用"), quotaUsedInput,
-                label(en() ? "Total" : "总额"), quotaTotalInput,
-                label(en() ? "Unit" : "单位"), quotaUnitInput,
-                label(en() ? "Reset time" : "重置时间"), quotaResetInput,
-                label(en() ? "Note" : "备注"), quotaNoteInput,
-                label(en() ? "—— Auto-extraction ——" : "—— 自动提取规则 ——"),
-                quotaHint,
-                label(en() ? "Quota page URL" : "额度页 URL"), quotaUrlInput,
-                label(en() ? "Extraction CSS selector" : "提取选择器 CSS"), quotaSelectorInput,
-                label(en() ? "Extraction regex" : "提取正则"), quotaRegexInput,
-                label(en() ? "Low-quota alert threshold" : "低额度提醒阈值"), quotaThresholdInput,
+                quotaSection,
                 label(en() ? "—— Environment ——" : "—— 环境信息 ——"),
                 label(en() ? "Region preset" : "地区预设"), styledSpinner(regionSpinner),
                 label(en() ? "Timezone" : "时区"), styledSpinner(tzSpinner), tzInput,
@@ -5295,6 +5326,7 @@ public class MainActivity extends Activity {
                     11, 0xE6FFFFFF, false));
             hRow.addView(hCol);
             header.addView(hRow);
+            if (AccountLogic.showQuota(current)) {
             LinearLayout q = quotaBarView(current, true);
             for (int i = 0; i < q.getChildCount(); i++) {
                 View v = q.getChildAt(i);
@@ -5315,6 +5347,7 @@ public class MainActivity extends Activity {
             qLp.setMargins(0, dp(10), 0, 0);
             q.setLayoutParams(qLp);
             header.addView(q);
+            }
         }
         List<MenuGroup> groups = new ArrayList<>();
         groups.add(new MenuGroup(t("menu_common"))
@@ -5556,7 +5589,7 @@ public class MainActivity extends Activity {
             if (pi.versionName != null) return pi.versionName;
         } catch (Exception ignored) {
         }
-        return "0.5.4";
+        return "0.5.4.1";
     }
 
     private boolean autoUpdateCheckEnabled() {
@@ -6106,6 +6139,7 @@ public class MainActivity extends Activity {
 
     private void maybeAutoQuota(Env env, boolean force, String reason) {
         if (env == null || store == null) return;
+        if (!AccountLogic.showQuota(env)) return; // non-AI: never fetch
         if (!AccountLogic.isMuseAccount(env)) {
             if (force) quotaDiagLog("跳过：不是 Muse 账号（标签="
                     + env.platformTag + "，首页=" + env.homeUrl + "）");
@@ -6134,6 +6168,7 @@ public class MainActivity extends Activity {
     }
 
     private void manualQuotaRefresh(Env env) {
+        if (!AccountLogic.showQuota(env)) return;
         if (!AccountLogic.isMuseAccount(env)
                 && !(webView != null
                         && AccountLogic.isMuseUrl(webView.getUrl()))) {
@@ -6452,6 +6487,7 @@ public class MainActivity extends Activity {
      */
     private void probeForegroundUsage(Env env, WebView view) {
         if (env == null || view == null) return;
+        if (!AccountLogic.showQuota(env)) return;
         if (!AccountLogic.isMuseAccount(env)) return;
         if (!AccountLogic.isMuseUrl(view.getUrl())) return;
         view.evaluateJavascript(AccountLogic.museUsageWatchScript(), value -> {
@@ -6476,8 +6512,11 @@ public class MainActivity extends Activity {
         LinearLayout cards = new LinearLayout(this);
         cards.setOrientation(LinearLayout.VERTICAL);
         cards.setPadding(0, dp(6), 0, dp(6));
-        List<Env> sorted = AccountLogic.filterAndSort(
-                store.envs, "", "全部", AccountLogic.SORT_RECENT);
+        List<Env> sorted = new ArrayList<>();
+        for (Env e : AccountLogic.filterAndSort(
+                store.envs, "", "全部", AccountLogic.SORT_RECENT)) {
+            if (AccountLogic.showQuota(e)) sorted.add(e);
+        }
         final SheetForm[] form = new SheetForm[1];
         if (sorted.isEmpty()) {
             TextView empty = text(t("quota_board_empty"),
@@ -6522,7 +6561,7 @@ public class MainActivity extends Activity {
             cards.addView(card);
         }
         form[0] = showFormSheet(t("quota_board"),
-                tf("quota_board_sub", store.envs.size(), poolViews.size())
+                tf("quota_board_sub", sorted.size(), poolViews.size())
                         + (low > 0 ? tf("quota_board_low", low) : "")
                         + t("quota_board_hint"),
                 cards, true, t("close"), cAccent(), () -> true,
