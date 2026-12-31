@@ -1010,8 +1010,119 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    /** Bottom-sheet container with drag-down-to-dismiss: drag the handle /
+     *  top area, or pull down when the content is scrolled to the top.
+     *  Follows the finger, dismisses past a threshold (or on a fast fling),
+     *  otherwise springs back. Scrolling content keeps priority. */
+    private class SheetLayout extends LinearLayout {
+        android.app.Dialog dialog;
+        private float downX, downY, lastY;
+        private long lastT;
+        private float velocity;
+        private boolean downInTopZone, dragging;
+        private final int slop = android.view.ViewConfiguration
+                .get(getContext()).getScaledTouchSlop();
+
+        SheetLayout() { super(MainActivity.this); }
+
+        private boolean scrollAtTop(View v) {
+            if (v instanceof ScrollView && v.canScrollVertically(-1)) {
+                return false;
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    if (!scrollAtTop(g.getChildAt(i))) return false;
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = ev.getRawX(); downY = ev.getRawY();
+                    lastY = downY; lastT = ev.getEventTime();
+                    velocity = 0; dragging = false;
+                    // Handle / header zone always drags; elsewhere only
+                    // when scrollable content is at the top.
+                    downInTopZone = ev.getY() < dp(96);
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    float dy = ev.getRawY() - downY;
+                    float dx = ev.getRawX() - downX;
+                    long dt = Math.max(1, ev.getEventTime() - lastT);
+                    velocity = (ev.getRawY() - lastY) / dt;
+                    lastY = ev.getRawY(); lastT = ev.getEventTime();
+                    if (!dragging && !downInTopZone && !scrollAtTop(this)) {
+                        // Content still scrolling: measure the pull from
+                        // the moment it reaches the top, so one continuous
+                        // gesture can scroll to top then drag to dismiss.
+                        downX = ev.getRawX(); downY = ev.getRawY();
+                        dy = 0; dx = 0;
+                    }
+                    if (!dragging && dy > slop
+                            && dy > Math.abs(dx) * 1.5f
+                            && (downInTopZone || scrollAtTop(this))) {
+                        dragging = true;
+                        MotionEvent cancel = MotionEvent.obtain(ev);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                    }
+                    if (dragging) {
+                        float ty = Math.max(0, dy - slop);
+                        setTranslationY(ty);
+                        if (dialog != null && dialog.getWindow() != null
+                                && getHeight() > 0) {
+                            float f = Math.min(1f, ty / getHeight());
+                            dialog.getWindow().setDimAmount(0.45f * (1 - f));
+                        }
+                        return true;
+                    }
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (dragging) {
+                        dragging = false;
+                        float ty = getTranslationY();
+                        boolean dismiss = ty > Math.min(dp(110),
+                                getHeight() / 4f)
+                                || (velocity > 0.8f && ty > dp(36));
+                        if (dismiss && dialog != null) {
+                            animate().translationY(getHeight())
+                                    .setDuration(180)
+                                    .withEndAction(() -> {
+                                        dialog.dismiss();
+                                        setTranslationY(0);
+                                    }).start();
+                        } else {
+                            animate().translationY(0).setDuration(200)
+                                    .setInterpolator(
+                                            new DecelerateInterpolator())
+                                    .start();
+                            if (dialog != null
+                                    && dialog.getWindow() != null) {
+                                dialog.getWindow().setDimAmount(0.45f);
+                            }
+                        }
+                        return true;
+                    }
+                    break;
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+    }
+
     private android.app.Dialog sheetDialog(View content) {
         android.app.Dialog d = new android.app.Dialog(this);
+        if (content instanceof SheetLayout) {
+            ((SheetLayout) content).dialog = d;
+            content.setTranslationY(0);
+        }
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         d.setContentView(content);
         android.view.Window win = d.getWindow();
@@ -1029,7 +1140,7 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout sheetContainer() {
-        LinearLayout layout = new LinearLayout(this);
+        LinearLayout layout = new SheetLayout();
         layout.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(cCard());
@@ -2074,50 +2185,65 @@ public class MainActivity extends Activity {
         layout.addView(grid1);
 
         layout.addView(gridLabel(t("accounts_tools")));
-        LinearLayout grid2 = new LinearLayout(this);
-        grid2.setOrientation(LinearLayout.HORIZONTAL);
-        grid2.addView(iconTile("layers", t("accounts"), () -> {
+        // All tool tiles share the same grid card (78dp, centred icon +
+        // label), quota diagnostics included; rows of four, the last row
+        // padded with invisible spacers so tiles keep the same size.
+        List<LinearLayout> toolTiles = new ArrayList<>();
+        toolTiles.add(iconTile("layers", t("accounts"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showEnvManager();
         }));
-        grid2.addView(iconTile("switch", t("switch_account_tile"), () -> {
+        toolTiles.add(iconTile("switch", t("switch_account_tile"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showAccountDrawer();
         }));
-        grid2.addView(iconTile("chat", t("groups"), () -> {
+        toolTiles.add(iconTile("chat", t("groups"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showGroups();
         }));
-        grid2.addView(iconTile("gauge", t("quota_board"), () -> {
+        toolTiles.add(iconTile("gauge", t("quota_board"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showQuotaBoard();
         }));
-        layout.addView(grid2);
-        LinearLayout grid3 = new LinearLayout(this);
-        grid3.setOrientation(LinearLayout.HORIZONTAL);
-        grid3.addView(iconTile("shield", t("selfcheck"), () -> {
+        toolTiles.add(iconTile("shield", t("selfcheck"), () -> {
             loadUrl(SelfCheck.URL);
             if (dlg[0] != null) dlg[0].dismiss();
         }));
-        grid3.addView(iconTile("bookmark", t("bookmarks"), () -> {
+        toolTiles.add(iconTile("bookmark", t("bookmarks"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showBookmarks();
         }));
         if (current == null || AccountLogic.showQuota(current)) {
-            grid3.addView(iconTile("sparkle", t("refresh_quota"), () -> {
+            toolTiles.add(iconTile("sparkle", t("refresh_quota"), () -> {
                 if (dlg[0] != null) dlg[0].dismiss();
                 if (current != null) manualQuotaRefresh(current);
             }));
         }
-        grid3.addView(iconTile("dots", t("more_menu"), () -> {
-            if (dlg[0] != null) dlg[0].dismiss();
-            showMenu();
-        }));
-        layout.addView(grid3);
-        layout.addView(wideTile("gauge", t("quota_diag"), () -> {
+        toolTiles.add(iconTile("gauge", t("quota_diag"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showQuotaDiag();
         }));
+        toolTiles.add(iconTile("dots", t("more_menu"), () -> {
+            if (dlg[0] != null) dlg[0].dismiss();
+            showMenu();
+        }));
+        for (int r = 0; r < toolTiles.size(); r += 4) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < 4; c++) {
+                if (r + c < toolTiles.size()) {
+                    row.addView(toolTiles.get(r + c));
+                } else {
+                    View spacer = new View(this);
+                    LinearLayout.LayoutParams spLp =
+                            new LinearLayout.LayoutParams(0, dp(78), 1);
+                    spLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+                    spacer.setLayoutParams(spLp);
+                    row.addView(spacer);
+                }
+            }
+            layout.addView(row);
+        }
 
         dlg[0] = sheetDialog(layout);
         dlg[0].show();
@@ -2152,32 +2278,6 @@ public class MainActivity extends Activity {
         tile.addView(lt, ltLp);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 0, dp(78), 1);
-        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
-        tile.setLayoutParams(lp);
-        tile.setOnClickListener(v -> action.run());
-        return tile;
-    }
-
-    /** Full-width compact row tile (icon + label + chevron), same skin as
-     *  the grid tiles; used for the lone last item so it doesn't become
-     *  a tall empty card. */
-    private LinearLayout wideTile(String icon, String label, Runnable action) {
-        LinearLayout tile = new LinearLayout(this);
-        tile.setOrientation(LinearLayout.HORIZONTAL);
-        tile.setGravity(Gravity.CENTER_VERTICAL);
-        tile.setPadding(dp(14), dp(9), dp(14), dp(9));
-        tile.setBackground(rippleBg(cTile(), cBorder(), 18));
-        tile.addView(iconBadge(icon, cAccent()));
-        TextView lt = text(label, 13, cText(), false);
-        lt.setSingleLine(true);
-        lt.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        ltLp.setMargins(dp(12), 0, 0, 0);
-        tile.addView(lt, ltLp);
-        tile.addView(text("›", 18, cMuted(), false));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
         lp.setMargins(dp(4), dp(4), dp(4), dp(4));
         tile.setLayoutParams(lp);
         tile.setOnClickListener(v -> action.run());
