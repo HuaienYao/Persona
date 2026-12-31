@@ -23,6 +23,12 @@ public class ShareProvider extends ContentProvider {
         String name = uri.getLastPathSegment();
         if (name == null) name = "export.fbrowser";
         name = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        // Downloaded update APKs are cached in filesDir/update so they
+        // survive cache purges and can be installed without re-downloading.
+        if (name.startsWith("persona-update-")) {
+            return new File(new File(getContext().getFilesDir(), "update"),
+                    name);
+        }
         return new File(new File(getContext().getCacheDir(), "share"), name);
     }
 

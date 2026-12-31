@@ -1706,5 +1706,29 @@ public class TestMain {
         check("bad json null", UpdateCheck.parseLatest("{}", "full") == null);
         check("bad tag null", UpdateCheck.parseLatest(
                 "{\"tag_name\":\"nightly\"}", "full") == null);
+        // Silent-check throttle: 10 min, never blocks forever.
+        long now = 1_000_000_000_000L;
+        check("silent first run", UpdateCheck.shouldSilentCheck(now, 0));
+        check("silent after 11min", UpdateCheck.shouldSilentCheck(
+                now, now - 11 * 60 * 1000L));
+        check("silent throttled 5min", !UpdateCheck.shouldSilentCheck(
+                now, now - 5 * 60 * 1000L));
+        check("silent future ts not blocked",
+                UpdateCheck.shouldSilentCheck(now, now + 86400000L));
+        // Cached APK reuse validation.
+        eq("cached name", UpdateCheck.cachedApkName("0.5.4.2", "full"),
+                "persona-update-0.5.4.2-full.apk");
+        eq("cached name lite", UpdateCheck.cachedApkName("0.5.4.2", "lite"),
+                "persona-update-0.5.4.2-lite.apk");
+        check("cached reusable", UpdateCheck.cachedApkReusable(
+                200, 200, "com.hirosi.fpbrowser", "0.5.4.2", "0.5.4.2"));
+        check("cached size mismatch", !UpdateCheck.cachedApkReusable(
+                199, 200, "com.hirosi.fpbrowser", "0.5.4.2", "0.5.4.2"));
+        check("cached wrong version", !UpdateCheck.cachedApkReusable(
+                200, 200, "com.hirosi.fpbrowser", "0.5.4.1", "0.5.4.2"));
+        check("cached wrong package", !UpdateCheck.cachedApkReusable(
+                200, 200, "com.evil.app", "0.5.4.2", "0.5.4.2"));
+        check("cached empty file", !UpdateCheck.cachedApkReusable(
+                0, 0, "com.hirosi.fpbrowser", "0.5.4.2", "0.5.4.2"));
     }
 }

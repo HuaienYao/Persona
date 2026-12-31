@@ -269,7 +269,7 @@ public class MainActivity extends Activity {
         approvalHandler.postDelayed(() -> maybeAutoSyncPull("启动"), 1500);
         // Silent update check (direct, throttled; red dot only).
         refreshUpdateDot();
-        approvalHandler.postDelayed(this::maybeSilentUpdateCheck, 2500);
+        approvalHandler.postDelayed(() -> maybeSilentUpdateCheck(false), 800);
     }
 
     /**
@@ -5449,7 +5449,7 @@ public class MainActivity extends Activity {
                                             : "Launch update check off")
                                     : (on ? "已开启启动时检查更新"
                                           : "已关闭启动时检查更新"));
-                            if (on) maybeSilentUpdateCheck();
+                            if (on) maybeSilentUpdateCheck(true);
                         })
                 .add("copy", t("menu_github"), "github.com/HuaienYao/Persona",
                         () -> openExternal(UpdateCheck.REPO_URL))
@@ -5589,7 +5589,7 @@ public class MainActivity extends Activity {
             if (pi.versionName != null) return pi.versionName;
         } catch (Exception ignored) {
         }
-        return "0.5.4.1";
+        return "0.5.4.2";
     }
 
     private boolean autoUpdateCheckEnabled() {
@@ -5619,11 +5619,17 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Silent launch check: throttled to 6h, failures stay silent. */
-    private void maybeSilentUpdateCheck() {
+    /**
+     * Silent launch check: failures stay silent. Throttle is short
+     * (UpdateCheck.SILENT_MIN_INTERVAL_MS) so a release published after
+     * an earlier check still shows its badge on the next cold start;
+     * force=true (user just turned the toggle on) always checks.
+     */
+    private void maybeSilentUpdateCheck(boolean force) {
         if (!autoUpdateCheckEnabled()) return;
         long last = updatePrefs().getLong("checked_at", 0);
-        if (System.currentTimeMillis() - last < 6L * 3600 * 1000) {
+        if (!force && !UpdateCheck.shouldSilentCheck(
+                System.currentTimeMillis(), last)) {
             refreshUpdateDot();
             return;
         }
@@ -5757,6 +5763,12 @@ public class MainActivity extends Activity {
             meta.append(en() ? "\nDownload " : "\n下载包 ")
                     .append(formatSize(rel.assetSize));
         }
+        final File cachedApk = newer ? cachedUpdateApk(rel) : null;
+        if (cachedApk != null) {
+            meta.append(en()
+                    ? "\nAlready downloaded — tap to install, no re-download."
+                    : "\n已下载好，点击直接安装，不用重新下载。");
+        }
         TextView metaTv = text(meta.toString(), 13, cMuted(), false);
         metaTv.setPadding(0, dp(6), 0, dp(4));
         body.addView(metaTv);
@@ -5775,7 +5787,9 @@ public class MainActivity extends Activity {
                     : "该 Release 没有匹配当前版本的 APK，请去项目页面下载。"));
         }
         SheetAction primary = () -> {
-            if (newer && !rel.assetUrl.isEmpty()) {
+            if (cachedApk != null) {
+                installApk(cachedApk);
+            } else if (newer && !rel.assetUrl.isEmpty()) {
                 downloadAndInstall(rel);
             } else {
                 openExternal(rel.htmlUrl);
@@ -5784,9 +5798,12 @@ public class MainActivity extends Activity {
         };
         showFormSheet(t("menu_update"), "github.com/HuaienYao/Persona",
                 body, true,
-                newer && !rel.assetUrl.isEmpty()
-                        ? (en() ? "Download update" : "下载更新")
-                        : (en() ? "Project page" : "去项目页面"),
+                cachedApk != null
+                        ? (en() ? "Install downloaded update"
+                                : "已下载，点击安装")
+                        : newer && !rel.assetUrl.isEmpty()
+                                ? (en() ? "Download update" : "下载更新")
+                                : (en() ? "Project page" : "去项目页面"),
                 cAccent(), primary,
                 newer && !rel.assetUrl.isEmpty()
                         ? (en() ? "Project page" : "去项目页面") : null,
@@ -5802,6 +5819,11 @@ public class MainActivity extends Activity {
             return;
         }
         if (updateDownloading) return;
+        File already = cachedUpdateApk(rel);
+        if (already != null) {
+            installApk(already);
+            return;
+        }
         updateDownloading = true;
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -5833,10 +5855,12 @@ public class MainActivity extends Activity {
             File out = null;
             HttpURLConnection c = null;
             try {
-                File dir = new File(getCacheDir(), "share");
+                File dir = updateCacheDir();
                 //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
-                out = new File(dir, "persona-update.apk");
+                out = new File(dir, UpdateCheck.cachedApkName(
+                        rel.version, SingBoxManager.FLAVOR));
+                File part = new File(dir, out.getName() + ".part");
                 c = (HttpURLConnection) new URL(rel.assetUrl)
                         .openConnection(Proxy.NO_PROXY);
                 c.setConnectTimeout(15000);
@@ -5851,7 +5875,7 @@ public class MainActivity extends Activity {
                 if (total <= 0) total = rel.assetSize;
                 long done = 0;
                 try (InputStream in = c.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(out)) {
+                     FileOutputStream fos = new FileOutputStream(part)) {
                     byte[] b = new byte[16384];
                     int n;
                     while ((n = in.read(b)) > 0) {
@@ -5870,12 +5894,35 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                if (rel.assetSize > 0 && out.length() != rel.assetSize) {
+                if (rel.assetSize > 0 && part.length() != rel.assetSize) {
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
                     throw new java.io.IOException(en()
-                            ? "Download incomplete (" + out.length()
+                            ? "Download incomplete (" + part.length()
                                     + "/" + rel.assetSize + ")"
-                            : "下载不完整（" + out.length() + "/"
+                            : "下载不完整（" + part.length() + "/"
                                     + rel.assetSize + "）");
+                }
+                // Only a complete download becomes the reusable cache;
+                // older versions' cached APKs are dropped.
+                if (out.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                }
+                if (!part.renameTo(out)) {
+                    throw new java.io.IOException(en()
+                            ? "Could not save downloaded APK"
+                            : "下载包保存失败");
+                }
+                final String keepName = out.getName();
+                File[] olds = dir.listFiles((d, n) ->
+                        n.startsWith("persona-update-")
+                                && !n.equals(keepName));
+                if (olds != null) {
+                    for (File old : olds) {
+                        //noinspection ResultOfMethodCallIgnored
+                        old.delete();
+                    }
                 }
             } catch (Exception e) {
                 error = e.getMessage() == null
@@ -5900,6 +5947,41 @@ public class MainActivity extends Activity {
         }, "update-download").start();
     }
 
+    /** Downloaded update APKs live in filesDir (cacheDir can be purged). */
+    private File updateCacheDir() {
+        return new File(getFilesDir(), "update");
+    }
+
+    /**
+     * The already-downloaded APK for this release, or null. Validates
+     * size + package + versionName from the APK itself; a corrupt or
+     * mismatched file is deleted so the next attempt re-downloads.
+     */
+    private File cachedUpdateApk(UpdateCheck.Release rel) {
+        if (rel == null || rel.version.isEmpty()) return null;
+        File f = new File(updateCacheDir(), UpdateCheck.cachedApkName(
+                rel.version, SingBoxManager.FLAVOR));
+        if (!f.exists()) return null;
+        String pkg = null;
+        String ver = null;
+        try {
+            PackageInfo pi = getPackageManager()
+                    .getPackageArchiveInfo(f.getAbsolutePath(), 0);
+            if (pi != null) {
+                pkg = pi.packageName;
+                ver = pi.versionName;
+            }
+        } catch (Exception ignored) {
+        }
+        if (UpdateCheck.cachedApkReusable(f.length(), rel.assetSize,
+                pkg, ver, rel.version)) {
+            return f;
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+        return null;
+    }
+
     private void installApk(File apk) {
         if (Build.VERSION.SDK_INT >= 26
                 && !getPackageManager().canRequestPackageInstalls()) {
@@ -5907,10 +5989,12 @@ public class MainActivity extends Activity {
                     en() ? "Android needs \"install unknown apps\" "
                                     + "permission for Persona to install "
                                     + "the downloaded update. Grant it, "
-                                    + "then tap Download update again."
+                                    + "then come back and tap Install — "
+                                    + "the package is already downloaded."
                             : "安卓需要先允许千面「安装未知应用」，"
                                     + "才能安装下载好的更新包。"
-                                    + "授权后回来再点一次「下载更新」。",
+                                    + "授权后回来点「已下载，点击安装」即可，"
+                                    + "不用重新下载。",
                     en() ? "Open settings" : "去授权", false, () -> {
                         try {
                             Intent i = new Intent(

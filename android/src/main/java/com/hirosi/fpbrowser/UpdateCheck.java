@@ -71,6 +71,44 @@ public final class UpdateCheck {
         return compare(latest, current) > 0;
     }
 
+    /**
+     * Silent launch check throttle. Short on purpose: a 6h throttle meant
+     * a release published after the morning's check stayed invisible all
+     * day (badge only appeared after a manual check). 10 minutes still
+     * guards against restart loops / GitHub rate limits, and every cold
+     * start beyond that really checks. A future-dated timestamp (clock
+     * change) never blocks checking.
+     */
+    public static final long SILENT_MIN_INTERVAL_MS = 10L * 60 * 1000;
+
+    public static boolean shouldSilentCheck(long now, long lastCheckedAt) {
+        return lastCheckedAt <= 0 || lastCheckedAt > now
+                || now - lastCheckedAt >= SILENT_MIN_INTERVAL_MS;
+    }
+
+    /** Cached update APK file name, keyed by version + flavor. */
+    public static String cachedApkName(String version, String flavor) {
+        String v = version == null ? "" : version.replaceAll("[^0-9.]", "");
+        return "persona-update-" + v + "-"
+                + ("lite".equals(flavor) ? "lite" : "full") + ".apk";
+    }
+
+    /**
+     * A previously downloaded APK may be reused (no re-download) only when
+     * it is complete and really is this release of this app: exact size
+     * match against the release asset, matching package and versionName
+     * read from the APK itself. Anything else is treated as corrupt and
+     * downloaded again.
+     */
+    public static boolean cachedApkReusable(long fileSize, long assetSize,
+            String apkPackage, String apkVersion, String releaseVersion) {
+        if (fileSize <= 0) return false;
+        if (assetSize > 0 && fileSize != assetSize) return false;
+        if (!"com.hirosi.fpbrowser".equals(apkPackage)) return false;
+        return apkVersion != null && releaseVersion != null
+                && compare(apkVersion, releaseVersion) == 0;
+    }
+
     /** Asset file name for a build flavor ("full" / "lite"). */
     public static String assetNameFor(String flavor) {
         return "lite".equals(flavor)

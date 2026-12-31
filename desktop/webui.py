@@ -1354,7 +1354,7 @@ function applyTheme(){const st=S.settings,th=S.themes[st.theme];
  r.setProperty("--on-accent",th.on_accent);
  r.setProperty("--soft",dark?th.accent_soft_dark:th.accent_soft_light);
  document.getElementById("b-sync").textContent=t("sync");
- document.getElementById("b-set").textContent=t("set");
+ document.getElementById("b-set").textContent=(typeof updateKnown!=="undefined"&&updateKnown?"🔴 ":"")+t("set");
  document.getElementById("fab").textContent=t("new");}
 function fmtMs(ms){if(!ms)return"";const d=new Date(ms);
  return `${d.getMonth()+1}-${String(d.getDate()).padStart(2,"0")} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;}
