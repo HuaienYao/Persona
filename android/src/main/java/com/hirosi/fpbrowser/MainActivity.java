@@ -2114,13 +2114,10 @@ public class MainActivity extends Activity {
             showMenu();
         }));
         layout.addView(grid3);
-        LinearLayout grid4 = new LinearLayout(this);
-        grid4.setOrientation(LinearLayout.HORIZONTAL);
-        grid4.addView(iconTile("gauge", t("quota_diag"), () -> {
+        layout.addView(wideTile("gauge", t("quota_diag"), () -> {
             if (dlg[0] != null) dlg[0].dismiss();
             showQuotaDiag();
         }));
-        layout.addView(grid4);
 
         dlg[0] = sheetDialog(layout);
         dlg[0].show();
@@ -2129,7 +2126,7 @@ public class MainActivity extends Activity {
     private TextView gridLabel(String t) {
         TextView v = text(t, 11, cMuted(), true);
         v.setLetterSpacing(0.12f);
-        v.setPadding(dp(4), dp(14), 0, dp(6));
+        v.setPadding(dp(6), dp(16), 0, dp(4));
         return v;
     }
 
@@ -2137,14 +2134,50 @@ public class MainActivity extends Activity {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
-        tile.setPadding(dp(4), dp(12), dp(4), dp(10));
+        tile.setPadding(dp(4), dp(10), dp(4), dp(9));
         tile.setBackground(rippleBg(cTile(), cBorder(), 18));
         tile.addView(iconBadge(icon, cAccent()));
         TextView lt = text(label, 12, cText(), false);
-        lt.setPadding(0, dp(7), 0, 0);
-        tile.addView(lt);
+        lt.setGravity(Gravity.CENTER);
+        lt.setSingleLine(true);
+        lt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        // Explicit wrap-content params: without them a vertical
+        // LinearLayout gives the label MATCH_PARENT width and the text
+        // hugs the left edge while the icon stays centred (looked crooked).
+        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ltLp.gravity = Gravity.CENTER_HORIZONTAL;
+        ltLp.setMargins(0, dp(6), 0, 0);
+        tile.addView(lt, ltLp);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(78), 1);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        tile.setLayoutParams(lp);
+        tile.setOnClickListener(v -> action.run());
+        return tile;
+    }
+
+    /** Full-width compact row tile (icon + label + chevron), same skin as
+     *  the grid tiles; used for the lone last item so it doesn't become
+     *  a tall empty card. */
+    private LinearLayout wideTile(String icon, String label, Runnable action) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.HORIZONTAL);
+        tile.setGravity(Gravity.CENTER_VERTICAL);
+        tile.setPadding(dp(14), dp(9), dp(14), dp(9));
+        tile.setBackground(rippleBg(cTile(), cBorder(), 18));
+        tile.addView(iconBadge(icon, cAccent()));
+        TextView lt = text(label, 13, cText(), false);
+        lt.setSingleLine(true);
+        lt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        ltLp.setMargins(dp(12), 0, 0, 0);
+        tile.addView(lt, ltLp);
+        tile.addView(text("›", 18, cMuted(), false));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
         lp.setMargins(dp(4), dp(4), dp(4), dp(4));
         tile.setLayoutParams(lp);
         tile.setOnClickListener(v -> action.run());
