@@ -98,7 +98,7 @@ import java.util.concurrent.Executors;
 /**
  * Lightweight fingerprint browser.
  * - Unlimited environments/accounts, each a WebView multi-Profile.
- * - Keep-alive pool (default 3, settable 1-5; 1 = old single mode):
+ * - Keep-alive pool (default 3, settable 1-10; 1 = old single mode):
  *   switching to a pooled account does not reload its page. LRU eviction
  *   destroys the least-recently-used WebView.
  * - ProxyController is GLOBAL, not per-WebView: only the foreground
@@ -6257,12 +6257,12 @@ public class MainActivity extends Activity {
                 ? "App data (incl. login state) about " + formatSize(data)
                         + "\nCache about " + formatSize(cache)
                         + "\n\nFrugal by design: keep-alive pool of 3 WebViews "
-                        + "(adjustable 1-5), disk cache cleared when views are "
+                        + "(adjustable 1-10), disk cache cleared when views are "
                         + "destroyed, sing-box cache.db disabled. More environments "
                         + "mean more login data — delete unused ones."
                 : "应用数据（含各环境登录态）约 " + formatSize(data)
                         + "\n缓存约 " + formatSize(cache)
-                        + "\n\n本应用克制占用：保活池默认 3 个 WebView（菜单可调 1-5）、"
+                        + "\n\n本应用克制占用：保活池默认 3 个 WebView（菜单可调 1-10）、"
                         + "视图销毁时清磁盘缓存、"
                         + "sing-box 不启用 cache.db。环境越多登录态数据越多，"
                         + "不用了的环境请在环境管理里删除。";
@@ -6303,7 +6303,7 @@ public class MainActivity extends Activity {
             if (pi.versionName != null) return pi.versionName;
         } catch (Exception ignored) {
         }
-        return "0.5.5";
+        return "0.5.5.1";
     }
 
     private boolean autoUpdateCheckEnabled() {
@@ -6743,7 +6743,7 @@ public class MainActivity extends Activity {
                         + "A distinct face for every account.\n"
                         + SingBoxManager.version() + "\n\n"
                         + "· Unlimited accounts, each isolated in its own profile; "
-                        + "keep-alive pool of 3 online at once (adjustable 1-5).\n"
+                        + "keep-alive pool of 3 online at once (adjustable 1-10).\n"
                         + "· Proxy is global: same-egress accounts run in parallel, "
                         + "different-egress background accounts pause — never mixed.\n"
                         + "· Groups are local + broadcast-fill, never auto-send; Muse "
@@ -6762,7 +6762,7 @@ public class MainActivity extends Activity {
                 : "千面 Persona v" + currentVersion() + "（Qianmian · " + SingBoxManager.FLAVOR + "版）\n"
                         + "千人千面：每个账号一张独立的脸。\n"
                         + SingBoxManager.version() + "\n\n"
-                        + "· 不限账号，每账号独立 Profile 隔离；保活池默认 3 个同时在线（可调 1-5）。\n"
+                        + "· 不限账号，每账号独立 Profile 隔离；保活池默认 3 个同时在线（可调 1-10）。\n"
                         + "· 代理是全局的：同出口账号可真并行，不同出口的后台账号自动暂停，"
                         + "绝不串代理；切回前台自动恢复。\n"
                         + "· 群聊为本地群组+广播填充，不自动发送；Muse 额度登录后自动获取（菜单可关），Gemini/ChatGPT 手动录入。\n"
@@ -7580,14 +7580,16 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ keep-alive settings
     private void showKeepAliveSettings() {
         MenuGroup g = new MenuGroup(t("keepalive_group"));
-        for (int i = 1; i <= 5; i++) {
+        for (int i = 1; i <= 10; i++) {
             final int cap = i;
             String sub = en()
                     ? (i == 1 ? "Single active, least memory"
-                            : i == 3 ? "Recommended · 16GB RAM"
+                             : i == 3 ? "Recommended · 16GB RAM"
+                            : i >= 8 ? "High memory · about 50-150MB per account"
                             : "About 50-150MB per account")
                     : (i == 1 ? "单活动，最省内存"
-                            : i == 3 ? "推荐 · 16GB 运存" : "每号约 50–150MB 内存");
+                             : i == 3 ? "推荐 · 16GB 运存"
+                            : i >= 8 ? "内存占用高 · 每号约 50–150MB" : "每号约 50–150MB 内存");
             g.addBadge("layers", tf("n_accounts", cap), sub,
                     cap == pool.capacity() ? t("current") : null, () -> {
                         store.keepAliveCount = cap;

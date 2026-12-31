@@ -303,7 +303,7 @@ public final class AccountLogic {
         public KeepAlivePool(int capacity) { setCapacity(capacity); }
 
         public static int clampCapacity(int c) {
-            return Math.max(1, Math.min(5, c));
+            return Math.max(1, Math.min(10, c));
         }
 
         public int capacity() { return capacity; }

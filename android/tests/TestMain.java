@@ -670,7 +670,8 @@ public class TestMain {
                 && !pool.contains("b"));
         eq("pool shrink evicts oldest", pool.setCapacity(1).toString(), "[c, a]");
         check("pool cap clamp low", AccountLogic.KeepAlivePool.clampCapacity(0) == 1);
-        check("pool cap clamp high", AccountLogic.KeepAlivePool.clampCapacity(99) == 5);
+        check("pool cap clamp high", AccountLogic.KeepAlivePool.clampCapacity(99) == 10);
+        check("pool cap 10 allowed", AccountLogic.KeepAlivePool.clampCapacity(10) == 10);
         AccountLogic.KeepAlivePool single = new AccountLogic.KeepAlivePool(1);
         single.touch("x");
         eq("single mode evicts previous", single.touch("y").toString(), "[x]");

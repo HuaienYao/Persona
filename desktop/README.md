@@ -1,4 +1,4 @@
-# 千面 Persona（电脑版 v0.5.5 · Windows / Mac）
+# 千面 Persona（电脑版 v0.5.5.1 · Windows / Mac）
 
 千人千面——与安卓版配套的电脑端（v0.5.0 起与安卓版同名「千面 Persona」）：用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 给每个账号一个相互隔离的浏览器环境，并与手机**共用同一套同步文件格式**。

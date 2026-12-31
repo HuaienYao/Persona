@@ -9,7 +9,7 @@
 
 安卓指纹浏览器 + Windows/macOS 电脑配套 · 不限环境 · 强隔离 · 占用极小 · 无账号无遥测
 
-[![Version](https://img.shields.io/badge/version-v0.5.5-6d4bd8)](#版本历程)
+[![Version](https://img.shields.io/badge/version-v0.5.5.1-6d4bd8)](#版本历程)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84)](#安装)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue)](#许可证)
 
@@ -104,7 +104,7 @@ cd desktop && python3 -m unittest discover tests
 
 ## 版本历程
 
-见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.5**（2026-12-31）。
+见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.5.5.1**（2026-12-31）。
 
 ## 许可证
 
