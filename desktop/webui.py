@@ -93,6 +93,8 @@ class WebUI:
         self.approval_keywords = str(
             self.config.get("approval_keywords") or default_kws)
         self._quota_inflight = set()  # 正在刷新额度的账号，防叠开后台标签
+        self._quota_last_attempt = {}  # profile_id -> 上次尝试 ms（失败也节流）
+        self._quota_epoch = _now_ms()  # 首次到期也按账号错峰
         self.approval_history = []
         self.auto_approved_counts = {}
         self.last_auto_approved = {}
@@ -498,6 +500,7 @@ class WebUI:
     def act_quota_refresh(self, v):
         with self.lock:
             p = self._get(v.get("id"))
+            self._quota_last_attempt[p["id"]] = _now_ms()
         if not A.show_quota(p):
             raise ValueError("自定义/非 AI 平台账号不显示额度")
         try:
@@ -1087,22 +1090,41 @@ class WebUI:
                 break
             self._poll_approval_once()
 
+    QUOTA_INTERVAL_MS = 10 * 60 * 1000
+
+    def _quota_due(self, p, now=None):
+        """距上次成功/失败/尝试都超过间隔才到期；按账号 id 错峰 0-5 分钟，
+        多账号不在同一分钟一起开后台标签。失败不更新 quota_updated_at，
+        旧逻辑会每分钟重试，故失败时间与尝试时间一并节流。"""
+        now = _now_ms() if now is None else now
+        last = max(p.get("quota_updated_at") or 0,
+                   p.get("quota_fetch_failed_at") or 0,
+                   self._quota_last_attempt.get(p["id"], 0))
+        stagger = (sum(p["id"].encode()) % 300) * 1000
+        if not last:  # 从未刷过：启动后错峰 0-5 分钟再首刷
+            return now - self._quota_epoch > stagger
+        return now - last > self.QUOTA_INTERVAL_MS + stagger
+
+    def _quota_targets(self, now=None):
+        return [p for p in self.store.profiles
+                if A.show_quota(p)
+                and (p.get("platform_tag") or "") == "Muse"
+                and p["id"] in self.running
+                and p["id"] not in self._quota_inflight
+                and self._quota_due(p, now)]
+
     def _quota_loop(self):
         while not self._stop.wait(60):
             if not cdp:
                 continue
             with self.lock:
-                targets = [p for p in self.store.profiles
-                           if A.show_quota(p)
-                           and (p.get("platform_tag") or "") == "Muse"
-                           and p["id"] in self.running
-                           and _now_ms() - (p.get("quota_updated_at") or 0)
-                           > 10 * 60 * 1000]
+                targets = self._quota_targets()
             for p in targets:
+                self._quota_last_attempt[p["id"]] = _now_ms()
                 try:
                     self.act_quota_refresh({"id": p["id"]})
                 except Exception:
-                    pass
+                    pass  # 失败已记 quota_fetch_failed_at，10 分钟后再试
 
     CLOUD_POLL_SECONDS = 30
 

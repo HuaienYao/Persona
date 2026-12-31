@@ -93,6 +93,33 @@ class WebUITest(unittest.TestCase):
         self.assertIn(("close_tab", "BG1"), events)
         self.assertNotIn(p["id"], self.ui._quota_inflight)
 
+    def test_quota_failure_throttled_and_staggered(self):
+        # 回归：刷新失败不更新 quota_updated_at，旧逻辑每分钟重试开标签。
+        now = 10**12
+        self.ui._quota_epoch = now - 10 * 60 * 1000
+        for name in ("A", "B"):
+            self.ui.act_create({"name": name, "platform": "Muse"})
+        for p in self.ui.store.profiles:
+            self.ui.running[p["id"]] = 19222
+            p["quota_updated_at"] = now - 60 * 60 * 1000
+            p["quota_fetch_failed_at"] = now - 60 * 1000  # 1 分钟前刚失败
+        self.assertEqual(self.ui._quota_targets(now), [])
+        # 失败满 10 分钟+错峰后才再试
+        later = now + 16 * 60 * 1000
+        self.assertEqual(len(self.ui._quota_targets(later)), 2)
+        # 尝试时间同样节流（手动刷新后不立刻自动刷）
+        for p in self.ui.store.profiles:
+            p["quota_fetch_failed_at"] = 0
+            self.ui._quota_last_attempt[p["id"]] = later
+        self.assertEqual(self.ui._quota_targets(later + 60 * 1000), [])
+        # 从未刷过：启动后错峰，epoch 时刻不同时到期（除非偏移为 0）
+        for p in self.ui.store.profiles:
+            p["quota_updated_at"] = 0
+        self.ui._quota_last_attempt.clear()
+        self.ui._quota_epoch = now
+        due_at_epoch = self.ui._quota_targets(now)
+        self.assertLessEqual(len(due_at_epoch), 1)
+
     def test_export_import_roundtrip(self):
         self.ui.act_create({"name": "A", "platform": "Gemini"})
         out = self.ui.act_export({"password": "pw123456"})
