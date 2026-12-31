@@ -7941,7 +7941,7 @@ public class MainActivity extends Activity {
                         double vh = res.optDouble("vh", 0);
                         boolean tapped = dispatchWebViewTrustedTap(
                                 wv, cx, cy, vw, vh);
-                        if (!tapped) {
+                        if (!tapped || res.optInt("tries", 0) >= 1) {
                             wv.evaluateJavascript(
                                     AccountLogic.museAutoApproveFallbackClickScript(tsToken),
                                     null);

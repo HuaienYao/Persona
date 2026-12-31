@@ -959,6 +959,10 @@ public class TestMain {
         check("museAuto script checks muse.ai", maScript.contains("muse.ai"));
         check("museAuto script excludes notification", maScript.contains("notification"));
         check("museAuto script embeds custom keyword", maScript.contains("确认执行"));
+        check("museAuto script supports TradChinese/Japanese/Korean",
+                maScript.contains("允許") && maScript.contains("拒絕")
+                        && maScript.contains("許可") && maScript.contains("拒否")
+                        && maScript.contains("허용"));
         String fbScript = AccountLogic.museAutoApproveFallbackClickScript("12345");
         check("fallback click checks ts token", fbScript.contains("12345")
                 && fbScript.contains(".click()"));

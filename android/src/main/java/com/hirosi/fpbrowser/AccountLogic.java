@@ -1272,10 +1272,15 @@ public final class AccountLogic {
      * a visible button whose label matches a configured keyword AND whose
      * surrounding card/dialog context looks like an approval request.
      */
-    public static final String DEFAULT_APPROVAL_KEYWORDS = "允许,批准,Allow,Approve";
+    public static final String DEFAULT_APPROVAL_KEYWORDS =
+            "允许,允許,批准,許可,承認,Allow,Approve,허용";
 
     private static final String[] APPROVAL_CONTEXT_WORDS = {
-        "审批", "批准", "允许", "权限", "请求", "授权", "确认执行",
+        "审批", "審批", "批准", "允许", "允許", "权限", "權限",
+        "请求", "請求", "授权", "授權", "确认", "確認", "确认执行",
+        "分享资讯", "分享資訊", "分享信息", "需要批准",
+        "許可", "承認", "権限", "リクエスト", "要求", "共有", "情報", "承認が必要",
+        "허용", "승인", "권한", "요청", "공유",
         "approve", "approval", "permission", "allow", "request", "consent",
     };
 
@@ -1327,8 +1332,23 @@ public final class AccountLogic {
         }
         kw.append(']');
         return "(function(){try{"
-                + "var kws=" + kw + ";"
-                + "var ctxWords=['审批','批准','允许','权限','请求','授权','确认执行',"
+                + "var rawKws=" + kw + ";"
+                + "var syn=[['允许','允許'],['确认','確認'],['授权','授權']];"
+                + "var allowGrp=['允许','允許','許可','allow','허용'];"
+                + "var approveGrp=['批准','承認','approve','승인'];"
+                + "var kws=[];function addKw(v){if(v&&kws.indexOf(v)<0)kws.push(v);}"
+                + "for(var i=0;i<rawKws.length;i++){var k=rawKws[i];if(!k)continue;addKw(k);"
+                + "for(var s=0;s<syn.length;s++){"
+                + "if(k.indexOf(syn[s][0])>=0)addKw(k.split(syn[s][0]).join(syn[s][1]));"
+                + "if(k.indexOf(syn[s][1])>=0)addKw(k.split(syn[s][1]).join(syn[s][0]));}"
+                + "var kl=k.toLowerCase();"
+                + "if(allowGrp.indexOf(kl)>=0)for(var a=0;a<allowGrp.length;a++)addKw(allowGrp[a]);"
+                + "if(approveGrp.indexOf(kl)>=0)for(var b=0;b<approveGrp.length;b++)addKw(approveGrp[b]);}"
+                + "var neg=['不许','不允許','不允许','不許可','許可しない','拒绝','拒絕','拒否','거부',\"don't allow\",'disallow'];"
+                + "var ctxWords=['审批','審批','批准','允许','允許','权限','權限',"
+                + "'请求','請求','授权','授權','确认','確認','确认执行','分享资讯','分享資訊','分享信息','需要批准',"
+                + "'許可','承認','権限','リクエスト','要求','共有','情報','承認が必要',"
+                + "'허용','승인','권한','요청','공유',"
                 + "'approve','approval','permission','allow','request','consent'];"
                 + "function visible(el){var r=el.getBoundingClientRect();"
                 + "var st=getComputedStyle(el);"
@@ -1341,10 +1361,13 @@ public final class AccountLogic {
                 + "var label=(el.innerText||el.value||el.getAttribute('aria-label')||'')"
                 + ".trim();"
                 + "if(!label||label.length>40)continue;"
+                + "var llow=label.toLowerCase(),bad=false;"
+                + "for(var n=0;n<neg.length;n++){if(llow.indexOf(neg[n])>=0){bad=true;break;}}"
+                + "if(bad)continue;"
                 + "var hit=false,exact=false;"
                 + "for(var j=0;j<kws.length;j++){"
-                + "if(label.toLowerCase()===kws[j].toLowerCase()){hit=true;exact=true;}"
-                + "else if(label.indexOf(kws[j])>=0)hit=true;}"
+                + "if(llow===kws[j].toLowerCase()){hit=true;exact=true;}"
+                + "else if(llow.indexOf(kws[j].toLowerCase())>=0)hit=true;}"
                 + "if(!hit)continue;"
                 + "if(exact)return 'approval:'+label;"
                 + "var node=el,ctx='';"
@@ -1378,11 +1401,11 @@ public final class AccountLogic {
     /**
      * Muse auto-approval script (opt-in by user). Locates an Allow/Approve
      * button inside an approval card on muse.ai (unless {@code museOnly} is
-     * false for testing), excludes notification/permission prompts, enforces
-     * approval context or paired reject button + 3s cooldown, marks the button
-     * with {@code data-persona-appr-ts}, and returns JSON
-     * {@code {action:"click",label,cx,cy,vw,vh,host,ts}} so the Android host
-     * can dispatch a trusted MotionEvent touch (with JS click fallback).
+     * false for testing), excludes notification/permission prompts and
+     * negative buttons, supports Simplified/Traditional Chinese, English,
+     * Japanese, and Korean, enforces approval context or paired reject button
+     * + 3s cooldown, marks the button with {@code data-persona-appr-ts}, and
+     * returns JSON {@code {action:"click",label,cx,cy,vw,vh,host,ts,tries}}.
      */
     public static String museAutoApproveScript(String keywordsCsv, boolean museOnly) {
         List<String> kws = parseKeywords(keywordsCsv);
@@ -1398,14 +1421,36 @@ public final class AccountLogic {
                 + "var museOnly=" + (museOnly ? "true" : "false") + ";"
                 + "if(museOnly&&!(host==='muse.ai'||host.endsWith('.muse.ai')))"
                 + "return JSON.stringify({action:'skip_domain',host:host});"
-                + "var kws=" + kw + ";"
-                + "var excl=['通知','notification','cookie','位置','location',"
-                + "'麦克风','microphone','摄像头','camera','剪贴板','clipboard'];"
-                + "var ctxWords=['审批','批准','允许','权限','请求','授权','确认',"
-                + "'工具','命令','执行','approve','approval','permission','allow',"
+                + "var rawKws=" + kw + ";"
+                + "var syn=[['允许','允許'],['确认','確認'],['授权','授權']];"
+                + "var allowGrp=['允许','允許','許可','allow','허용'];"
+                + "var approveGrp=['批准','承認','approve','승인'];"
+                + "var kws=[];function addKw(v){if(v&&kws.indexOf(v)<0)kws.push(v);}"
+                + "for(var i=0;i<rawKws.length;i++){var k=rawKws[i];if(!k)continue;addKw(k);"
+                + "for(var s=0;s<syn.length;s++){"
+                + "if(k.indexOf(syn[s][0])>=0)addKw(k.split(syn[s][0]).join(syn[s][1]));"
+                + "if(k.indexOf(syn[s][1])>=0)addKw(k.split(syn[s][1]).join(syn[s][0]));}"
+                + "var kl=k.toLowerCase();"
+                + "if(allowGrp.indexOf(kl)>=0)for(var a=0;a<allowGrp.length;a++)addKw(allowGrp[a]);"
+                + "if(approveGrp.indexOf(kl)>=0)for(var b=0;b<approveGrp.length;b++)addKw(approveGrp[b]);}"
+                + "var excl=['通知','notification','cookie','位置','location','位置情報','위치',"
+                + "'麦克风','麥克風','microphone','マイク','마이크',"
+                + "'摄像头','攝影機','攝像頭','camera','カメラ','카메라',"
+                + "'剪贴板','剪貼簿','剪貼板','clipboard','クリップボード','클립보드'];"
+                + "var ctxWords=['审批','審批','批准','允许','允許','权限','權限',"
+                + "'请求','請求','授权','授權','确认','確認','分享资讯','分享資訊','分享信息','需要批准',"
+                + "'工具','命令','执行','執行',"
+                + "'許可','承認','権限','リクエスト','要求','共有','情報','ツール',"
+                + "'コマンド','実行','確認','承認が必要',"
+                + "'허용','승인','권한','요청','공유','도구','명령','실행','확인',"
+                + "'approve','approval','permission','allow','share',"
                 + "'request','consent','tool','command','execute','run'];"
-                + "var rejWords=['拒绝','不允许','取消','否认','驳回',"
-                + "'deny','decline','reject','cancel','disallow','block'];"
+                + "var rejWords=['拒绝','拒絕','不允许','不允許','不批准','不同意','取消','否认','否認','驳回','駁回','禁止',"
+                + "'拒否','許可しない','不許可','承認しない','キャンセル','ブロック','却下','同意しない',"
+                + "'거부','거절','허용 안 함','허용안함','허용하지 않음','취소','차단',"
+                + "'deny','decline','reject','cancel','disallow',\"don't allow\",'do not allow','block','refuse'];"
+                + "var onceWords=['一次','once','今回のみ','1回のみ','今回だけ','1回だけ','한 번','한번','이번만'];"
+                + "var alwaysWords=['一律','always','常に','いつも','항상','모든','永遠','永久'];"
                 + "function vis(el){var r=el.getBoundingClientRect();"
                 + "if(!r||r.width<20||r.height<14)return false;"
                 + "var st=getComputedStyle(el);"
@@ -1413,8 +1458,12 @@ public final class AccountLogic {
                 + "&&st.opacity!=='0'&&st.pointerEvents!=='none';}"
                 + "function dis(el){return !!el.disabled||(el.getAttribute&&el.getAttribute('aria-disabled')==='true');}"
                 + "function txt(el){return ((el.innerText||el.textContent||el.value||el.getAttribute('aria-label')||'')+'').trim().replace(/\\s+/g,' ');}"
-                + "var now=Date.now();"
-                + "var els=document.querySelectorAll('button,[role=button],input[type=button],input[type=submit]');"
+                + "var SEL='button,[role=button],input[type=button],input[type=submit]';"
+                + "var els=[];function collect(root){if(!root||!root.querySelectorAll)return;"
+                + "var list=root.querySelectorAll(SEL);for(var li=0;li<list.length;li++){if(els.indexOf(list[li])<0)els.push(list[li]);}"
+                + "var all=root.querySelectorAll('*');for(var ai=0;ai<all.length;ai++){if(all[ai].shadowRoot)collect(all[ai].shadowRoot);}}"
+                + "collect(document);"
+                + "var now=Date.now(),best=null;"
                 + "for(var i=0;i<els.length;i++){var el=els[i];"
                 + "if(!vis(el)||dis(el))continue;"
                 + "var ts=Number((el.dataset&&el.dataset.personaApprTs)||0);"
@@ -1422,34 +1471,43 @@ public final class AccountLogic {
                 + "var t=txt(el);if(!t||t.length>24)continue;"
                 + "var low=t.toLowerCase();"
                 + "var bad=false;for(var x=0;x<excl.length;x++){if(low.indexOf(excl[x])>=0){bad=true;break;}}"
+                + "if(!bad){for(var rj=0;rj<rejWords.length;rj++){if(low===rejWords[rj]||low.indexOf(rejWords[rj])>=0){bad=true;break;}}}"
                 + "if(bad)continue;"
-                + "var exact=false,prefix=false;"
+                + "var exact=false,prefix=false,contains=false;"
                 + "for(var j=0;j<kws.length;j++){var kl=kws[j].toLowerCase();"
                 + "if(low===kl){exact=true;break;}"
-                + "if(low.indexOf(kl)===0)prefix=true;}"
-                + "if(!exact&&!prefix)continue;"
+                + "if(low.indexOf(kl)===0)prefix=true;"
+                + "else if(low.indexOf(kl)>=0)contains=true;}"
+                + "if(!exact&&!prefix&&!contains)continue;"
                 + "var node=el,ctx='',hasRej=false;"
-                + "for(var d=0;d<6&&node;d++){node=node.parentElement;if(!node)break;"
-                + "var nt=(node.innerText||'').trim();if(nt&&nt.length>ctx.length)ctx=nt;"
-                + "var sibs=node.querySelectorAll('button,[role=button],input[type=button],input[type=submit]');"
+                + "for(var d=0;d<6&&node;d++){node=node.parentElement||(node.getRootNode&&node.getRootNode().host)||null;if(!node)break;"
+                + "var nt=(node.innerText||node.textContent||'').trim();if(nt&&nt.length>ctx.length)ctx=nt;"
+                + "var sibs=node.querySelectorAll?node.querySelectorAll(SEL):[];"
                 + "if(sibs.length>=2&&sibs.length<=8){"
                 + "for(var s=0;s<sibs.length;s++){if(sibs[s]===el||!vis(sibs[s]))continue;"
                 + "var stxt=txt(sibs[s]).toLowerCase();"
                 + "for(var rw=0;rw<rejWords.length;rw++){"
-                + "if(stxt===rejWords[rw]||stxt.indexOf(rejWords[rw])===0){hasRej=true;break;}}"
+                + "if(stxt===rejWords[rw]||stxt.indexOf(rejWords[rw])===0||stxt.indexOf(rejWords[rw])>=0){hasRej=true;break;}}"
                 + "if(hasRej)break;}}"
                 + "if(hasRej&&ctx.length>16)break;}"
                 + "var ctxLow=ctx.toLowerCase(),hasCtx=false;"
                 + "for(var c=0;c<ctxWords.length;c++){if(ctxLow.indexOf(ctxWords[c])>=0){hasCtx=true;break;}}"
                 + "if(!hasRej&&!hasCtx)continue;"
-                + "try{el.scrollIntoView({block:'center',inline:'center'});}catch(ex){}"
+                + "var score=(exact?4:prefix?1:0)+(hasRej?1:0);"
+                + "for(var ow=0;ow<onceWords.length;ow++){if(low.indexOf(onceWords[ow])>=0){score+=3;break;}}"
+                + "var isAlw=false;for(var aw=0;aw<alwaysWords.length;aw++){if(low.indexOf(alwaysWords[aw])>=0){isAlw=true;break;}}"
+                + "if(!isAlw)score+=2;"
+                + "if(!best||score>best.score)best={el:el,t:t,score:score};}"
+                + "if(!best)return JSON.stringify({action:'none',host:host});"
+                + "var el=best.el,t=best.t;"
+                + "try{el.scrollIntoView({block:'center',inline:'center',behavior:'instant'});}catch(ex){try{el.scrollIntoView(false);}catch(ex2){}}"
                 + "var r=el.getBoundingClientRect();"
-                + "if(!r||r.width<=0||r.height<=0)continue;"
-                + "if(el.dataset)el.dataset.personaApprTs=String(now);"
-                + "return JSON.stringify({action:'click',label:t,ts:String(now),"
+                + "if(!r||r.width<=0||r.height<=0)return JSON.stringify({action:'none',host:host});"
+                + "var tries=Number((el.dataset&&el.dataset.personaApprTries)||0);"
+                + "if(el.dataset){el.dataset.personaApprTs=String(now);el.dataset.personaApprTries=String(tries+1);}"
+                + "return JSON.stringify({action:'click',label:t,ts:String(now),tries:tries,"
                 + "cx:r.left+r.width/2,cy:r.top+r.height/2,"
-                + "vw:window.innerWidth||0,vh:window.innerHeight||0,host:host});}"
-                + "return JSON.stringify({action:'none',host:host});"
+                + "vw:window.innerWidth||0,vh:window.innerHeight||0,host:host});"
                 + "}catch(e){return JSON.stringify({action:'error'});}})()";
     }
 

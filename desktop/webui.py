@@ -89,7 +89,7 @@ class WebUI:
         self.approval_auto_enabled = bool(
             self.config.get("approval_auto_enabled", False))
         default_kws = (cdp.DEFAULT_APPROVAL_KEYWORDS if cdp
-                       else "允许,批准,Allow,Approve")
+                       else "允许,允許,批准,許可,承認,Allow,Approve,허용")
         self.approval_keywords = str(
             self.config.get("approval_keywords") or default_kws)
         self._quota_inflight = set()  # 正在刷新额度的账号，防叠开后台标签
@@ -968,7 +968,7 @@ class WebUI:
             if "keywords" in v:
                 kw = (v.get("keywords") or "").strip()
                 default_kws = (cdp.DEFAULT_APPROVAL_KEYWORDS if cdp
-                               else "允许,批准,Allow,Approve")
+                               else "允许,允許,批准,許可,承認,Allow,Approve,허용")
                 self.approval_keywords = kw or default_kws
             if v.get("clear_history"):
                 self.approval_history.clear()
@@ -1067,7 +1067,17 @@ class WebUI:
             try:
                 script = (cdp.muse_auto_approve_js(kws) if auto
                           else cdp.APPROVAL_DETECT_JS)
-                for t in cdp.page_targets(port)[:6]:
+                targets = cdp.page_targets(port)
+                if auto:
+                    targets = sorted(
+                        targets,
+                        key=lambda t: (
+                            0 if "muse.ai" in (t.get("url") or "").lower()
+                            else 1),
+                    )[:20]
+                else:
+                    targets = targets[:12]
+                for t in targets:
                     client = cdp.CDPClient(t["webSocketDebuggerUrl"])
                     try:
                         r = client.evaluate(script, timeout=5)
@@ -1082,6 +1092,14 @@ class WebUI:
                                     ck_key, 0.0) >= 2.5:
                                 cdp.dispatch_trusted_click(
                                     client, r["x"], r["y"], timeout=5)
+                                if int(r.get("tries") or 0) >= 1:
+                                    try:
+                                        client.evaluate(
+                                            cdp.muse_auto_approve_fallback_js(
+                                                r.get("ts") or ""),
+                                            timeout=3)
+                                    except Exception:
+                                        pass
                                 self._last_click_cooldown[ck_key] = now_mono
                                 auto_clicked = {
                                     "ts": _now_ms(),

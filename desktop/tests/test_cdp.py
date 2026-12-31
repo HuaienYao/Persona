@@ -495,16 +495,25 @@ class ScriptSafetyTest(unittest.TestCase):
     def test_muse_auto_approve_js_guards_and_keywords(self):
         kws = cdp.parse_approval_keywords("允许，Allow; Approve")
         self.assertEqual(kws, ["允许", "Allow", "Approve"])
-        self.assertEqual(cdp.parse_approval_keywords("   "),
-                         ["允许", "批准", "Allow", "Approve"])
+        self.assertEqual(
+            cdp.parse_approval_keywords("   "),
+            ["允许", "允許", "批准", "許可", "承認", "Allow", "Approve", "허용"])
         js = cdp.muse_auto_approve_js("允许,Allow,确认执行")
         self.assertIn("muse.ai", js)
         self.assertIn("MUSE_ONLY = true", js)
         self.assertIn("确认执行", js)
+        self.assertIn("允許", js)
+        self.assertIn("拒絕", js)
+        self.assertIn("許可", js)
+        self.assertIn("拒否", js)
+        self.assertIn("허용", js)
         self.assertIn("personaApprTs", js)
         self.assertIn("通知", js)
         self.assertIn("microphone", js)
         self.assertIn("action: 'click'", js)
+        fb = cdp.muse_auto_approve_fallback_js("999")
+        self.assertIn("999", fb)
+        self.assertIn(".click()", fb)
         js_any = cdp.muse_auto_approve_js(None, muse_only=False)
         self.assertIn("MUSE_ONLY = false", js_any)
 
@@ -524,6 +533,8 @@ class ScriptSafetyTest(unittest.TestCase):
         self.assertEqual(recorded[1][1]["x"], 120)
         self.assertEqual(recorded[1][1]["y"], 241)
         self.assertEqual(recorded[1][1]["button"], "left")
+        self.assertEqual(recorded[1][1]["buttons"], 1)
+        self.assertEqual(recorded[2][1]["buttons"], 0)
 
 
 if __name__ == "__main__":

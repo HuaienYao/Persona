@@ -553,8 +553,11 @@ def is_alive(port, timeout=0.5):
 # 关键词开头且长度 <= 12；排除“允许通知”这类无关按钮。
 APPROVAL_DETECT_JS = r"""
 (() => {
-  const KEYWORDS = ['允许', '批准', 'Allow', 'Approve'];
-  const EXCLUDE = ['通知', 'notification'];
+  const KEYWORDS = ['允许', '允許', '批准', '許可', '承認', 'Allow', 'Approve', '허용', '승인'];
+  const EXCLUDE = ['通知', 'notification', '麦克风', '麥克風', 'マイク', '마이크',
+    '摄像头', '攝影機', '攝像頭', 'カメラ', '카메라',
+    '剪贴板', '剪貼簿', '剪貼板', 'クリップボード', '클립보드'];
+  const NEG = ['不许', '不允許', '不允许', '不許可', '許可しない', '拒绝', '拒絕', '拒否', '거부', 'don\'t allow', 'disallow'];
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     if (!r || r.width <= 0 || r.height <= 0) return false;
@@ -571,44 +574,73 @@ APPROVAL_DETECT_JS = r"""
     if (!t || t.length > 12) continue;
     const low = t.toLowerCase();
     if (EXCLUDE.some((x) => low.includes(x))) continue;
+    if (NEG.some((x) => low.includes(x))) continue;
     const hit = KEYWORDS.some((k) => t === k ||
-      (t.length <= 12 && low.startsWith(k.toLowerCase())));
+      (t.length <= 12 && (low.startsWith(k.toLowerCase()) || low.includes(k.toLowerCase()))));
     if (hit && !texts.includes(t)) texts.push(t);
   }
   return {found: texts.length > 0, texts: texts};
 })()
 """.strip()
 
-DEFAULT_APPROVAL_KEYWORDS = "允许,批准,Allow,Approve"
+DEFAULT_APPROVAL_KEYWORDS = "允许,允許,批准,許可,承認,Allow,Approve,허용"
 
 
 def parse_approval_keywords(keywords=None):
     """解析逗号/分号分隔的审批按钮关键词，空时回退默认值。"""
     raw = DEFAULT_APPROVAL_KEYWORDS if keywords is None else str(keywords)
     out = [x.strip() for x in re.split(r"[,，;；]+", raw) if x.strip()]
-    return out or ["允许", "批准", "Allow", "Approve"]
+    return out or ["允许", "允許", "批准", "許可", "承認", "Allow", "Approve", "허용"]
 
 
 # Muse 自动审批脚本模板：
-# - 仅在 muse.ai（或显式放开域名测试时）定位审批卡上的允许/批准按钮；
-# - 排除通知/定位/麦克风/摄像头/剪贴板/Cookie 等系统或无关提示；
+# - 仅在 muse.ai（或显式放开域名测试时）定位审批卡上的允许/批准按钮（支持简繁中文、英文、日语、韩语等）；
+# - 先排除否定词（不允许/許可しない/Don't allow）与通知/定位/麦克风/摄像头/剪贴板/Cookie 等权限提示；
 # - 必须满足审批上下文或同容器内存在拒绝/取消配对按钮，防止误点；
-# - 打 3 秒冷却标记后返回视口坐标，供 CDP Input.dispatchMouseEvent 真实点击。
+# - 优先选精确/单次允许（如「允許一次」「1回のみ許可」「Allow once」），打 3 秒冷却标记后返回视口坐标。
 MUSE_AUTO_APPROVE_JS_TEMPLATE = r"""
 (() => {
-  const KEYWORDS = __KEYWORDS_JSON__;
+  const RAW_KEYWORDS = __KEYWORDS_JSON__;
   const MUSE_ONLY = __MUSE_ONLY__;
   const host = (location.hostname || '').toLowerCase();
   if (MUSE_ONLY && !(host === 'muse.ai' || host.endsWith('.muse.ai'))) {
     return {action: 'skip_domain', host};
   }
-  const EXCLUDE = ['通知', 'notification', 'cookie', '位置', 'location',
-    '麦克风', 'microphone', '摄像头', 'camera', '剪贴板', 'clipboard'];
-  const CTX_WORDS = ['审批', '批准', '允许', '权限', '请求', '授权', '确认',
-    '工具', '命令', '执行', 'approve', 'approval', 'permission', 'allow',
+  const SYN = [['允许', '允許'], ['确认', '確認'], ['授权', '授權']];
+  const ALLOW_GRP = ['允许', '允許', '許可', 'allow', '허용'];
+  const APPROVE_GRP = ['批准', '承認', 'approve', '승인'];
+  const KEYWORDS = [];
+  const addKw = (v) => { if (v && !KEYWORDS.includes(v)) KEYWORDS.push(v); };
+  for (const k of RAW_KEYWORDS) {
+    if (!k) continue;
+    addKw(k);
+    for (const [a, b] of SYN) {
+      if (k.includes(a)) addKw(k.replaceAll(a, b));
+      if (k.includes(b)) addKw(k.replaceAll(b, a));
+    }
+    const kl = k.toLowerCase();
+    if (ALLOW_GRP.some((x) => kl === x)) ALLOW_GRP.forEach(addKw);
+    if (APPROVE_GRP.some((x) => kl === x)) APPROVE_GRP.forEach(addKw);
+  }
+  const EXCLUDE = ['通知', 'notification', 'cookie', '位置', 'location', '位置情報', '위치',
+    '麦克风', '麥克風', 'microphone', 'マイク', '마이크',
+    '摄像头', '攝影機', '攝像頭', 'camera', 'カメラ', '카메라',
+    '剪贴板', '剪貼簿', '剪貼板', 'clipboard', 'クリップボード', '클립보드'];
+  const CTX_WORDS = ['审批', '審批', '批准', '允许', '允許', '权限', '權限',
+    '请求', '請求', '授权', '授權', '确认', '確認', '分享资讯', '分享資訊',
+    '分享信息', '需要批准', '工具', '命令', '执行', '執行',
+    '許可', '承認', '権限', 'リクエスト', '要求', '共有', '情報', 'ツール',
+    'コマンド', '実行', '確認', '承認が必要',
+    '허용', '승인', '권한', '요청', '공유', '도구', '명령', '실행', '확인',
+    'approve', 'approval', 'permission', 'allow', 'share',
     'request', 'consent', 'tool', 'command', 'execute', 'run'];
-  const REJECT_WORDS = ['拒绝', '不允许', '取消', '否认', '驳回',
-    'deny', 'decline', 'reject', 'cancel', 'disallow', 'block'];
+  const REJECT_WORDS = ['拒绝', '拒絕', '不允许', '不允許', '不批准', '不同意',
+    '取消', '否认', '否認', '驳回', '駁回', '禁止',
+    '拒否', '許可しない', '不許可', '承認しない', 'キャンセル', 'ブロック', '却下', '同意しない',
+    '거부', '거절', '허용 안 함', '허용안함', '허용하지 않음', '취소', '차단',
+    'deny', 'decline', 'reject', 'cancel', 'disallow', "don't allow", 'do not allow', 'block', 'refuse'];
+  const ONCE_WORDS = ['一次', 'once', '今回のみ', '1回のみ', '今回だけ', '1回だけ', '한 번', '한번', '이번만'];
+  const ALWAYS_WORDS = ['一律', 'always', '常に', 'いつも', '항상', '모든', '永遠', '永久'];
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     if (!r || r.width < 20 || r.height < 14) return false;
@@ -620,9 +652,20 @@ MUSE_AUTO_APPROVE_JS_TEMPLATE = r"""
     || (el.getAttribute && el.getAttribute('aria-disabled') === 'true');
   const textOf = (el) => ((el.innerText || el.textContent || el.value
     || el.getAttribute('aria-label') || '') + '').trim().replace(/\s+/g, ' ');
+  const SEL = 'button, [role="button"], input[type="button"], input[type="submit"]';
+  const collectButtons = (root, out, seen) => {
+    if (!root || !root.querySelectorAll) return;
+    for (const el of root.querySelectorAll(SEL)) {
+      if (!seen.has(el)) { seen.add(el); out.push(el); }
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) collectButtons(el.shadowRoot, out, seen);
+    }
+  };
+  const els = [];
+  collectButtons(document, els, new Set());
   const now = Date.now();
-  const els = document.querySelectorAll(
-    'button, [role="button"], input[type="button"], input[type="submit"]');
+  let best = null;
   for (const el of els) {
     if (!visible(el) || disabled(el)) continue;
     const ts = Number(el.dataset && el.dataset.personaApprTs || 0);
@@ -631,23 +674,25 @@ MUSE_AUTO_APPROVE_JS_TEMPLATE = r"""
     if (!t || t.length > 24) continue;
     const low = t.toLowerCase();
     if (EXCLUDE.some((x) => low.includes(x))) continue;
+    if (REJECT_WORDS.some((w) => low === w || low.includes(w))) continue;
     const exact = KEYWORDS.some((k) => low === k.toLowerCase());
     const prefix = !exact && t.length <= 24
       && KEYWORDS.some((k) => low.startsWith(k.toLowerCase()));
-    if (!exact && !prefix) continue;
+    const contains = !exact && !prefix && t.length <= 24
+      && KEYWORDS.some((k) => low.includes(k.toLowerCase()));
+    if (!exact && !prefix && !contains) continue;
     let node = el, ctx = '', hasReject = false;
     for (let d = 0; d < 6 && node; d++) {
-      node = node.parentElement;
+      node = node.parentElement || (node.getRootNode && node.getRootNode().host) || null;
       if (!node) break;
-      const nt = (node.innerText || '').trim();
+      const nt = (node.innerText || node.textContent || '').trim();
       if (nt && nt.length > ctx.length) ctx = nt;
-      const sibs = node.querySelectorAll(
-        'button, [role="button"], input[type="button"], input[type="submit"]');
+      const sibs = node.querySelectorAll ? node.querySelectorAll(SEL) : [];
       if (sibs.length >= 2 && sibs.length <= 8) {
         for (const s of sibs) {
           if (s === el || !visible(s)) continue;
           const st = textOf(s).toLowerCase();
-          if (REJECT_WORDS.some((w) => st === w || st.startsWith(w))) {
+          if (REJECT_WORDS.some((w) => st === w || st.startsWith(w) || st.includes(w))) {
             hasReject = true;
             break;
           }
@@ -658,21 +703,36 @@ MUSE_AUTO_APPROVE_JS_TEMPLATE = r"""
     const ctxLow = ctx.toLowerCase();
     const hasCtx = CTX_WORDS.some((w) => ctxLow.includes(w));
     if (!hasReject && !hasCtx) continue;
-    if (!exact && !hasCtx && !hasReject) continue;
-    try { el.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {}
-    const r = el.getBoundingClientRect();
-    if (!r || r.width <= 0 || r.height <= 0) continue;
-    if (el.dataset) el.dataset.personaApprTs = String(now);
-    return {
-      action: 'click',
-      label: t,
-      x: Math.round(r.left + r.width / 2),
-      y: Math.round(r.top + r.height / 2),
-      host,
-      has_reject: hasReject,
-    };
+    let score = (exact ? 4 : prefix ? 1 : 0) + (hasReject ? 1 : 0);
+    if (ONCE_WORDS.some((w) => low.includes(w))) score += 3;
+    if (!ALWAYS_WORDS.some((w) => low.includes(w))) score += 2;
+    if (!best || score > best.score) best = {el, t, hasReject, score};
   }
-  return {action: 'none', host};
+  if (!best) return {action: 'none', host};
+  const {el, t, hasReject} = best;
+  try {
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+  } catch (e) {
+    try { el.scrollIntoView(false); } catch (e2) {}
+  }
+  try { if (el.focus) el.focus({preventScroll: true}); } catch (e) {}
+  const r = el.getBoundingClientRect();
+  if (!r || r.width <= 0 || r.height <= 0) return {action: 'none', host};
+  const tries = Number(el.dataset && el.dataset.personaApprTries || 0);
+  if (el.dataset) {
+    el.dataset.personaApprTs = String(now);
+    el.dataset.personaApprTries = String(tries + 1);
+  }
+  return {
+    action: 'click',
+    label: t,
+    x: Math.round(r.left + r.width / 2),
+    y: Math.round(r.top + r.height / 2),
+    host,
+    has_reject: hasReject,
+    tries,
+    ts: String(now),
+  };
 })()
 """.strip()
 
@@ -685,6 +745,23 @@ def muse_auto_approve_js(keywords=None, muse_only=True):
             .replace("__MUSE_ONLY__", "true" if muse_only else "false", 1))
 
 
+def muse_auto_approve_fallback_js(ts_token=""):
+    """当上一次 CDP 坐标点击未能触发时，退回 DOM click() 兜底点击。"""
+    tok = json.dumps(str(ts_token or ""))
+    return (
+        "(() => { try {"
+        f" const tok = {tok};"
+        " const els = document.querySelectorAll('[data-persona-appr-ts]');"
+        " for (const el of els) {"
+        "   if (!tok || (el.dataset && el.dataset.personaApprTs === tok)) {"
+        "     el.click(); return {clicked: true};"
+        "   }"
+        " }"
+        " return {clicked: false};"
+        "} catch (e) { return {clicked: false}; } })()"
+    )
+
+
 def dispatch_trusted_click(client, x, y, timeout=5):
     """通过 CDP Input.dispatchMouseEvent 发送真实左键点击（isTrusted=true）。"""
     px = int(round(float(x)))
@@ -694,11 +771,11 @@ def dispatch_trusted_click(client, x, y, timeout=5):
     }, timeout=timeout)
     client.call("Input.dispatchMouseEvent", {
         "type": "mousePressed", "x": px, "y": py,
-        "button": "left", "clickCount": 1,
+        "button": "left", "buttons": 1, "clickCount": 1,
     }, timeout=timeout)
     client.call("Input.dispatchMouseEvent", {
         "type": "mouseReleased", "x": px, "y": py,
-        "button": "left", "clickCount": 1,
+        "button": "left", "buttons": 0, "clickCount": 1,
     }, timeout=timeout)
     return True
 
