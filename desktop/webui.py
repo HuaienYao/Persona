@@ -94,6 +94,7 @@ class WebUI:
             "id": p["id"], "uuid": p.get("uuid", ""), "name": p["name"],
             "platform": (p.get("platform_tag") or "").strip(),
             "show_quota": A.show_quota(p),
+            "quota_display": A.normalize_quota_display(p.get("quota_display")),
             "group": (p.get("group") or "").strip(),
             "note": p.get("notes") or "",
             "pinned": bool(p.get("pinned")),
@@ -181,7 +182,8 @@ class WebUI:
                 home_url=(v.get("home_url") or None),
                 pinned=bool(v.get("pinned")),
                 timezone=v.get("timezone", ""), language=v.get("language", ""),
-                group=v.get("group", ""), notes=v.get("note", ""))
+                group=v.get("group", ""), notes=v.get("note", ""),
+                quota_display=v.get("quota_display", ""))
             if v.get("device") not in (None, "", -1):
                 A.apply_device_template(p["fingerprint"], int(v["device"]))
                 self.store.save()
@@ -234,6 +236,8 @@ class WebUI:
             if preset_q is not None:
                 p["quota_url"] = preset_q
             p["pinned"] = bool(v.get("pinned"))
+            p["quota_display"] = A.normalize_quota_display(
+                v.get("quota_display"))
             p["group"] = (v.get("group") or "").strip()
             p["notes"] = v.get("note", "")
             p["proxy"], p["proxy_node"] = A.parse_proxy_or_node(
@@ -1440,6 +1444,11 @@ function openAccount(id){const p=id?S.profiles.find(x=>x.id===id):null;
  const groups=[...new Set(S.profiles.map(x=>x.group).filter(Boolean))];
  sheet(`<h2>${p?"编辑账号":"新建账号"}</h2><div class="sub">${p?"保存后下次启动生效":"要素创建时定型，首次打开前生效"}</div>
  <label>平台</label><div class="plats" id="plats"></div>
+ <div class="small" style="margin-top:6px">Muse / Gemini / ChatGPT 显示额度；Outlook、Gmail 等非 AI 账号选「自定义」，不显示额度、不自动抓取（主页是邮箱域名时即使标签残留 Muse 也隐藏）。</div>
+ <label>显示额度</label><select id="f-quota-display">
+ <option value="" ${!p?.quota_display?"selected":""}>自动（AI 显示 / 非 AI 隐藏）</option>
+ <option value="show" ${p?.quota_display==="show"?"selected":""}>显示额度</option>
+ <option value="hide" ${p?.quota_display==="hide"?"selected":""}>隐藏额度</option></select>
  <div class="frow"><div><label>账号名称</label><input id="f-name" value="${esc(p?.name||"")}" placeholder="如 Muse-01"></div>
  <div><label>分组（可自定义）</label><input id="f-group" list="glist" value="${esc(p?.group||"")}">
  <datalist id="glist">${groups.map(g=>`<option value="${esc(g)}">`).join("")}</datalist></div></div>
@@ -1484,6 +1493,7 @@ async function saveAccount(id,open){const body={id,name:val("f-name"),platform:f
  group:val("f-group"),note:val("f-note"),region:val("f-region"),os:val("f-os"),
  timezone:val("f-tz"),language:val("f-lang"),device:val("f-device"),
  home_url:val("f-home"),proxy:val("f-proxy"),
+ quota_display:val("f-quota-display"),
  pinned:document.getElementById("f-pin").checked,open};
  try{let d=await act(id?"update":"create",body);
  if(d.need_confirm){if(confirm(d.msg)){body.confirm_os_change=true;

@@ -713,13 +713,81 @@ AI_HOME_PREFIXES = ("https://muse.ai/", "https://muse.ai",
                     "https://chatgpt.com/", "https://chatgpt.com")
 
 
+# 已知邮箱/办公域名：明显非 AI 平台。按 host 后缀匹配
+# （outlook.live.com、mail.qq.com 都算）。不整站封 google.com，
+# 否则误伤 gemini.google.com，只封 mail.google.com / gmail。
+NON_AI_HOST_SUFFIXES = (
+    "outlook.com", "live.com", "hotmail.com", "microsoft.com",
+    "microsoftonline.com", "office.com", "office365.com", "msn.com",
+    "mail.google.com", "gmail.com", "googlemail.com",
+    "mail.yahoo.com", "yahoo.com", "icloud.com", "me.com",
+    "qq.com", "163.com", "126.com", "proton.me", "protonmail.com",
+    "zoho.com", "aol.com", "gmx.com", "yandex.com", "yandex.ru",
+    "mail.ru", "sina.com", "sohu.com", "aliyun.com", "foxmail.com",
+)
+
+
+def _host_of(url):
+    u = (url or "").strip().lower()
+    if "://" in u:
+        u = u.split("://", 1)[1]
+    if "@" in u:
+        u = u.rsplit("@", 1)[1]
+    for sep in "/?#:":
+        u = u.split(sep, 1)[0]
+    return u[4:] if u.startswith("www.") else u
+
+
+def is_clearly_non_ai_url(url):
+    host = _host_of(url)
+    return bool(host) and any(
+        host == s or host.endswith("." + s) for s in NON_AI_HOST_SUFFIXES)
+
+
+def is_clearly_non_ai_name(name):
+    """名称本身明确是邮箱类才算（Outlook / Gmail 2 / QQ邮箱）；
+    「Outlook注册的Claude」是 Muse 账号，不误伤。"""
+    n = re.sub(r"[\s\-_·:：]+", " ", (name or "").strip().lower()).strip()
+    return bool(re.fullmatch(
+        r"(outlook|hotmail|gmail|google mail|yahoo mail|icloud mail"
+        r"|qq邮箱|163邮箱|126邮箱|foxmail|proton mail)"
+        r"( 账号| 邮箱| mail| \d+)?", n))
+
+
+def is_clearly_non_ai_account(profile):
+    """不管平台标签如何都明显非 AI：新建默认选 Muse，用户加 Outlook
+    账号没改平台就会留 Muse 标签+Outlook 主页/名称，额度仍须隐藏且
+    不自动抓取。主页优先；没主页才看起始页，Muse 账号只是去 Outlook
+    收过验证码不会被误伤。"""
+    if is_clearly_non_ai_name(profile.get("name")):
+        return True
+    home = (profile.get("home_url") or "").strip()
+    if home:
+        return is_clearly_non_ai_url(home)
+    return is_clearly_non_ai_url(profile.get("start_url"))
+
+
+def normalize_quota_display(value):
+    mode = (value or "").strip().lower()
+    return mode if mode in ("show", "hide") else ""
+
+
 def show_quota(profile):
     """额度只对 AI 平台（Muse / Gemini / ChatGPT 预设）显示。
 
     自定义/其他账号隐藏全部额度元素（卡片、看板、菜单、自动抓取），
     已存额度数据保留，切回 AI 平台恢复显示。明确的非预设标签优先；
-    只有空标签的老账号才按主页/起始页的 AI 网址识别。
+    只有空标签的老账号才按主页/起始页的 AI 网址识别。明显非 AI 的
+    主页/名称（Outlook、Gmail 等）优先于残留的预设标签。
     """
+    # 每账号手动开关优先：show 显示 / hide 隐藏，空 = 自动判定。
+    mode = normalize_quota_display(profile.get("quota_display"))
+    if mode == "show":
+        return True
+    if mode == "hide":
+        return False
+    if is_clearly_non_ai_account(profile):
+        return False
     tag = (profile.get("platform_tag") or "").strip()
     if tag:
         return tag in PLATFORM_PRESETS
@@ -1130,7 +1198,8 @@ class Store:
     def create(self, name, region_id="us-east", os_kind="windows",
                proxy_text="", start_url="", chrome_major=None,
                notes="", browser_path=None, platform_tag=DEFAULT_PLATFORM,
-               home_url=None, pinned=False, timezone="", language="", group=""):
+               home_url=None, pinned=False, timezone="", language="", group="",
+               quota_display=""):
         # 创建时定型环境要素：地区预设成套，时区/语言可单独覆盖，
         # 校验不过直接报错、不创建（首次打开前就生效）
         timezone = (timezone or "").strip()
@@ -1170,6 +1239,7 @@ class Store:
                             else ""),
             "pinned": bool(pinned),
             "group": (group or "").strip(),
+            "quota_display": normalize_quota_display(quota_display),
             "fingerprint": make_fingerprint(
                 os_kind, region_id,
                 chrome_major or DEFAULT_CHROME_MAJOR,
@@ -2606,6 +2676,8 @@ def run_gui_tk(data_root=None, browser_path=None):
     platform_var = tk.StringVar(value=DEFAULT_PLATFORM)
     home_var = tk.StringVar(value=PLATFORM_PRESETS[DEFAULT_PLATFORM])
     pinned_var = tk.BooleanVar(value=False)
+    quota_display_var = tk.StringVar(value="自动")
+    QUOTA_DISPLAY_LABELS = {"": "自动", "show": "显示额度", "hide": "隐藏额度"}
     group_var = tk.StringVar()
     note_var = tk.StringVar()
     group_filter_var = tk.StringVar(value="全部")
@@ -2665,6 +2737,9 @@ def run_gui_tk(data_root=None, browser_path=None):
         ("home_url", ttk.Entry(form, textvariable=home_var)),
         ("pinned", reg(ttk.Checkbutton(form, variable=pinned_var),
                        "pinned_account")),
+        ("quota_display", ttk.Combobox(
+            form, textvariable=quota_display_var, state="readonly",
+            values=["自动", "显示额度", "隐藏额度"])),
         ("group", ttk.Combobox(form, textvariable=group_var, values=[])),
         ("note", ttk.Entry(form, textvariable=note_var)),
         ("region", region_combo),
@@ -2872,6 +2947,8 @@ def run_gui_tk(data_root=None, browser_path=None):
         platform_var.set(p.get("platform_tag") or "")
         home_var.set(p.get("home_url") or "")
         pinned_var.set(bool(p.get("pinned")))
+        quota_display_var.set(QUOTA_DISPLAY_LABELS.get(
+            normalize_quota_display(p.get("quota_display")), "自动"))
         group_var.set(p.get("group") or "")
         note_var.set(p.get("notes") or "")
         fp = p["fingerprint"]
@@ -2904,6 +2981,8 @@ def run_gui_tk(data_root=None, browser_path=None):
             "platform": platform_var.get().strip(),
             "home_url": home_var.get().strip(),
             "pinned": bool(pinned_var.get()),
+            "quota_display": {"显示额度": "show", "隐藏额度": "hide"}.get(
+                quota_display_var.get(), ""),
             "group": group_var.get().strip(),
             "note": note_var.get().strip(),
             "region": label_to_region[region_var.get()],
@@ -2932,7 +3011,7 @@ def run_gui_tk(data_root=None, browser_path=None):
                          platform_tag=v["platform"], home_url=v["home_url"],
                          pinned=v["pinned"], timezone=v["timezone"],
                          language=v["language"], group=v["group"],
-                         notes=v["note"])
+                         notes=v["note"], quota_display=v["quota_display"])
         build_extension(store, p)
         refresh(p["id"])
         if open_browser:
@@ -2985,6 +3064,7 @@ def run_gui_tk(data_root=None, browser_path=None):
         if preset_q is not None:
             p["quota_url"] = preset_q
         p["pinned"] = v["pinned"]
+        p["quota_display"] = normalize_quota_display(v["quota_display"])
         p["group"] = v["group"]
         p["notes"] = v["note"]
         p["proxy"], p["proxy_node"] = parse_proxy_or_node(v["proxy"])

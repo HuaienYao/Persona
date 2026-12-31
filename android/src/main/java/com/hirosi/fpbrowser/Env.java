@@ -74,6 +74,7 @@ public class Env {
     public String quotaRegex = "";    // regex, group 1 = number
     public double quotaThreshold = -1; // low-quota warning threshold
     public String quotaApiPath = "";  // learned usage API path (sniffed, no query)
+    public String quotaDisplay = "";  // ""=auto, "show"/"hide"=manual override
     /** Approval-card detection (reminder only, NEVER auto-clicked). */
     public long approvalPendingAt = 0; // when a suspected approval card appeared
     public String approvalPendingText = "";
@@ -512,6 +513,7 @@ public class Env {
         acc.put("quotaRegex", quotaRegex);
         acc.put("quotaThreshold", quotaThreshold);
         acc.put("quotaApiPath", quotaApiPath);
+        acc.put("quotaDisplay", quotaDisplay);
         acc.put("approvalPendingAt", approvalPendingAt);
         o.put("account", acc);
         JSONArray bm = new JSONArray();
@@ -598,6 +600,7 @@ public class Env {
             e.quotaRegex = acc.optString("quotaRegex", "");
             e.quotaThreshold = acc.optDouble("quotaThreshold", -1);
             e.quotaApiPath = acc.optString("quotaApiPath", "");
+            e.quotaDisplay = acc.optString("quotaDisplay", "");
             e.approvalPendingAt = acc.optLong("approvalPendingAt", 0);
         }
         JSONArray bm = o.optJSONArray("bookmarks");

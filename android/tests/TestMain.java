@@ -822,6 +822,72 @@ public class TestMain {
         explicit.homeUrl = "https://muse.ai/";
         check("explicit custom tag wins over AI url",
                 !AccountLogic.showQuota(explicit));
+        // leftover Muse tag (create-sheet default) on a mail account
+        Env outlook = Env.createRandom("Outlook");
+        outlook.platformTag = "Muse";
+        outlook.homeUrl = "https://outlook.live.com/mail/0/";
+        outlook.lastUrl = "";
+        check("Muse tag + outlook home hides quota",
+                !AccountLogic.showQuota(outlook));
+        check("Muse tag + outlook home not muse account",
+                !AccountLogic.isMuseAccount(outlook));
+        Env outlookName = Env.createRandom("Outlook");
+        outlookName.platformTag = "Muse";
+        outlookName.homeUrl = "https://muse.ai/";
+        check("outlook name hides quota despite muse home",
+                !AccountLogic.showQuota(outlookName));
+        Env gmail = Env.createRandom("邮箱号");
+        gmail.platformTag = "Gemini";
+        gmail.homeUrl = "https://mail.google.com/mail/u/0/";
+        check("gemini tag + gmail home hides quota",
+                !AccountLogic.showQuota(gmail));
+        // no false positives on real AI accounts
+        Env realClaude = Env.createRandom("Outlook注册的Claude");
+        realClaude.platformTag = "Muse";
+        realClaude.homeUrl = "https://muse.ai/";
+        realClaude.lastUrl = "https://outlook.live.com/mail/0/";
+        check("claude visiting outlook keeps quota",
+                AccountLogic.showQuota(realClaude)
+                        && AccountLogic.isMuseAccount(realClaude));
+        Env realGemini = Env.createRandom("Gemini号");
+        realGemini.platformTag = "Gemini";
+        realGemini.homeUrl = "https://gemini.google.com/";
+        check("gemini google host not blocked",
+                AccountLogic.showQuota(realGemini));
+        check("hostOf strips scheme port path",
+                "outlook.live.com".equals(AccountLogic.hostOf(
+                        "https://user@outlook.live.com:443/mail")));
+        check("non-ai url suffix match",
+                AccountLogic.isClearlyNonAiUrl("https://mail.qq.com/")
+                        && !AccountLogic.isClearlyNonAiUrl(
+                                "https://chatgpt.com/"));
+        // manual quota switch wins over auto rules
+        outlook.quotaDisplay = "show";
+        check("manual show wins over outlook home",
+                AccountLogic.showQuota(outlook)
+                        && AccountLogic.isMuseAccount(outlook));
+        realClaude.quotaDisplay = "hide";
+        check("manual hide wins over Muse",
+                !AccountLogic.showQuota(realClaude)
+                        && !AccountLogic.isMuseAccount(realClaude)
+                        && !AccountLogic.quotaLow(realClaude));
+        custom.platformTag = "微博";
+        custom.quotaDisplay = "show";
+        check("manual show on custom platform",
+                AccountLogic.showQuota(custom));
+        custom.quotaDisplay = "bogus";
+        check("bogus mode falls back to auto",
+                !AccountLogic.showQuota(custom));
+        // sync field round trip + old files without it default to auto
+        Env qd = Env.createRandom("开关号");
+        qd.quotaDisplay = "hide";
+        Env qdBack = Env.fromJson(qd.toJson(false));
+        check("quotaDisplay sync round trip",
+                "hide".equals(qdBack.quotaDisplay));
+        org.json.JSONObject oldJson = qd.toJson(false);
+        oldJson.getJSONObject("account").remove("quotaDisplay");
+        check("old sync file quotaDisplay defaults auto",
+                "".equals(Env.fromJson(oldJson).quotaDisplay));
 
         // quota extraction rules on local HTML samples
         String html = "<html><body><div class='usage'>已用 80%</div>"

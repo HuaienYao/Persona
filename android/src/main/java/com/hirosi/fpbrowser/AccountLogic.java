@@ -115,16 +115,107 @@ public final class AccountLogic {
     }
 
     /**
+     * Well-known mail / productivity hosts that are clearly not an AI
+     * platform. Matched by host suffix, so outlook.live.com, mail.qq.com
+     * etc. count. Deliberately NOT google.com as a whole (that would
+     * hit gemini.google.com) — only mail.google.com / gmail hosts.
+     */
+    private static final String[] NON_AI_HOST_SUFFIXES = {
+        "outlook.com", "live.com", "hotmail.com", "microsoft.com",
+        "microsoftonline.com", "office.com", "office365.com", "msn.com",
+        "mail.google.com", "gmail.com", "googlemail.com",
+        "mail.yahoo.com", "yahoo.com", "icloud.com", "me.com",
+        "qq.com", "163.com", "126.com", "proton.me", "protonmail.com",
+        "zoho.com", "aol.com", "gmx.com", "yandex.com", "yandex.ru",
+        "mail.ru", "sina.com", "sohu.com", "aliyun.com", "foxmail.com",
+    };
+
+    /** Host part of a URL (scheme/userinfo/port/path stripped), "" if none. */
+    public static String hostOf(String url) {
+        if (url == null) return "";
+        String u = url.trim().toLowerCase(Locale.ROOT);
+        int scheme = u.indexOf("://");
+        if (scheme >= 0) u = u.substring(scheme + 3);
+        int at = u.lastIndexOf('@');
+        if (at >= 0) u = u.substring(at + 1);
+        int end = u.length();
+        for (char c : new char[]{'/', '?', '#', ':'}) {
+            int i = u.indexOf(c);
+            if (i >= 0 && i < end) end = i;
+        }
+        u = u.substring(0, end);
+        return u.startsWith("www.") ? u.substring(4) : u;
+    }
+
+    /** True if the URL host is a known mail/productivity (non-AI) host. */
+    public static boolean isClearlyNonAiUrl(String url) {
+        String host = hostOf(url);
+        if (host.isEmpty()) return false;
+        for (String suffix : NON_AI_HOST_SUFFIXES) {
+            if (host.equals(suffix) || host.endsWith("." + suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True if the account NAME alone clearly says mail/productivity,
+     * e.g. exactly "Outlook", "Gmail 2", "QQ邮箱". Only near-exact
+     * names count: "Outlook注册的Claude" is a Muse account and must
+     * not be hidden.
+     */
+    public static boolean isClearlyNonAiName(String name) {
+        if (name == null) return false;
+        String n = name.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\-_·:：]+", " ").trim();
+        return n.matches("(outlook|hotmail|gmail|google mail|yahoo mail"
+                + "|icloud mail|qq邮箱|163邮箱|126邮箱|foxmail|proton mail)"
+                + "( 账号| 邮箱| mail| \\d+)?");
+    }
+
+    /**
+     * Clearly not an AI account, whatever the platform tag says: the
+     * create sheet defaults to Muse, so a user who adds an Outlook
+     * account without touching the platform chips ends up tagged Muse
+     * with an Outlook home/name — quota must still hide and never
+     * auto-fetch (2026-12-31 real-device report). Home URL wins; the
+     * last-visited URL is only consulted when no home is set, so a
+     * Muse account that merely visited Outlook for a code keeps quota.
+     */
+    public static boolean isClearlyNonAiAccount(Env e) {
+        if (e == null) return false;
+        if (isClearlyNonAiName(e.name)) return true;
+        if (e.homeUrl != null && !e.homeUrl.trim().isEmpty()) {
+            return isClearlyNonAiUrl(e.homeUrl);
+        }
+        return isClearlyNonAiUrl(e.lastUrl);
+    }
+
+    /**
      * Quota UI only makes sense for AI platforms (Muse / Gemini /
      * ChatGPT presets). Custom/other accounts hide every quota element
      * (card bar, board, menu entries, auto-fetch); stored quota data
      * is kept untouched and reappears if the account is switched back
      * to an AI platform. An explicit non-preset tag always wins; only
      * old accounts with an empty tag are recognised by their AI home /
-     * last URL (same compat rule as isMuseAccount).
+     * last URL (same compat rule as isMuseAccount). A clearly non-AI
+     * home/name (Outlook, Gmail, …) wins over a leftover preset tag.
      */
+    /** Manual per-account quota switch: "show"/"hide", "" = auto. */
+    public static String quotaDisplayMode(Env e) {
+        if (e == null || e.quotaDisplay == null) return "";
+        String m = e.quotaDisplay.trim().toLowerCase(Locale.ROOT);
+        return ("show".equals(m) || "hide".equals(m)) ? m : "";
+    }
+
     public static boolean showQuota(Env e) {
         if (e == null) return false;
+        // Manual switch wins over every automatic rule below.
+        String mode = quotaDisplayMode(e);
+        if ("show".equals(mode)) return true;
+        if ("hide".equals(mode)) return false;
+        if (isClearlyNonAiAccount(e)) return false;
         String tag = e.platformTag == null ? "" : e.platformTag.trim();
         if (!tag.isEmpty()) return isPresetPlatform(tag);
         return isAiUrl(e.homeUrl) || isAiUrl(e.lastUrl)
@@ -761,6 +852,17 @@ public final class AccountLogic {
      */
     public static boolean isMuseAccount(Env e) {
         if (e == null) return false;
+        // Manual hide: no quota UI and no auto-fetch. Manual show on a
+        // Muse-tagged account re-enables fetch even if name/home look
+        // like mail (user explicitly asked for quota on this account).
+        String mode = quotaDisplayMode(e);
+        if ("hide".equals(mode)) return false;
+        if ("show".equals(mode)) {
+            return isMusePlatform(e.platformTag) || isMuseUrl(e.homeUrl)
+                    || isMuseUrl(e.lastUrl) || isMuseUrl(e.quotaUrl);
+        }
+        // Leftover Muse tag on an Outlook/Gmail account: never fetch.
+        if (isClearlyNonAiAccount(e)) return false;
         if (isMusePlatform(e.platformTag)) return true;
         return isMuseUrl(e.homeUrl) || isMuseUrl(e.lastUrl)
                 || isMuseUrl(e.quotaUrl);

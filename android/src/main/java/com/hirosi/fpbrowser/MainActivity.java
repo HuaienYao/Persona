@@ -1327,6 +1327,24 @@ public class MainActivity extends Activity {
         return sp;
     }
 
+    /** Per-account quota switch: auto / show / hide (manual wins). */
+    private Spinner quotaDisplaySpinner(String current) {
+        Spinner sp = new Spinner(this);
+        sp.setAdapter(themedAdapter(en()
+                ? new String[]{"Auto (AI shows, non-AI hides)",
+                        "Always show quota", "Always hide quota"}
+                : new String[]{"自动（AI 显示 / 非 AI 隐藏）",
+                        "显示额度", "隐藏额度"}));
+        sp.setSelection("show".equals(current) ? 1
+                : "hide".equals(current) ? 2 : 0);
+        return styledSpinner(sp);
+    }
+
+    private static String quotaDisplayValue(Spinner sp) {
+        int pos = sp.getSelectedItemPosition();
+        return pos == 1 ? "show" : pos == 2 ? "hide" : "";
+    }
+
     private CheckBox styledCheck(CheckBox cb) {
         cb.setTextColor(cText());
         cb.setTextSize(14);
@@ -3011,6 +3029,14 @@ public class MainActivity extends Activity {
         layout.setPadding(dp(2), dp(4), dp(2), dp(2));
         layout.addView(label(t("platform")));
         layout.addView(picker.view);
+        layout.addView(tipText(en()
+                ? "Muse / Gemini / ChatGPT show quota; pick Custom for "
+                        + "Outlook, Gmail and other non-AI accounts (no quota)."
+                : "Muse / Gemini / ChatGPT 显示额度；Outlook、Gmail 等"
+                        + "非 AI 账号选「自定义」，不显示额度。"));
+        Spinner quotaDisplaySpinner = quotaDisplaySpinner("");
+        layout.addView(label(en() ? "Show quota" : "显示额度"));
+        layout.addView(quotaDisplaySpinner);
         layout.addView(label(t("name")));
         layout.addView(nameInput);
         layout.addView(label(t("group_label")));
@@ -3051,11 +3077,11 @@ public class MainActivity extends Activity {
         SheetAction createAndOpen = () -> createNewAccount(
                 platforms, picker, nameInput, linkInput, regionSpinner,
                 tzInput, langInput, deviceSpinner, noteInput, groupInput,
-                cookieInput, cookieDomainInput, true);
+                cookieInput, cookieDomainInput, quotaDisplaySpinner, true);
         SheetAction createOnly = () -> createNewAccount(
                 platforms, picker, nameInput, linkInput, regionSpinner,
                 tzInput, langInput, deviceSpinner, noteInput, groupInput,
-                cookieInput, cookieDomainInput, false);
+                cookieInput, cookieDomainInput, quotaDisplaySpinner, false);
         showFormSheet(t("new_account_title"), t("new_account_sub"),
                 layout, true, t("create_open"), cAccent(), createAndOpen,
                 t("create_only"), createOnly, t("cancel"));
@@ -3074,6 +3100,7 @@ public class MainActivity extends Activity {
                                      AutoCompleteTextView groupInput,
                                      EditText cookieInput,
                                      EditText cookieDomainInput,
+                                     Spinner quotaDisplaySpinner,
                                      boolean open) {
         String name = nameInput.getText().toString().trim();
         Env e = Env.createRandom(name.isEmpty()
@@ -3097,6 +3124,7 @@ public class MainActivity extends Activity {
         }
         e.note = noteInput.getText().toString().trim();
         e.group = groupInput.getText().toString().trim();
+        e.quotaDisplay = quotaDisplayValue(quotaDisplaySpinner);
         String link = linkInput.getText().toString().trim();
         String linkDesc = link.isEmpty() ? null : applyLinkToEnv(e, link);
         // Validate cookies before creating so bad input keeps the sheet open.
@@ -3327,8 +3355,36 @@ public class MainActivity extends Activity {
                 label(en() ? "Low-quota alert threshold" : "低额度提醒阈值"), quotaThresholdInput);
         quotaSection.setVisibility(AccountLogic.showQuota(e)
                 ? View.VISIBLE : View.GONE);
+        TextView platformHint = tipText("");
+        Spinner quotaDisplaySpinner = quotaDisplaySpinner(e.quotaDisplay);
+        // Live quota visibility from the form itself: a clearly non-AI
+        // home/name (Outlook, Gmail…) hides quota even if the tag still
+        // says Muse (create-sheet default), matching showQuota().
+        Runnable refreshQuotaVisibility = () -> {
+            Env probe = new Env();
+            probe.name = nameInput.getText().toString();
+            probe.platformTag = platformInput.getText().toString();
+            probe.homeUrl = homeInput.getText().toString();
+            probe.quotaDisplay = quotaDisplayValue(quotaDisplaySpinner);
+            boolean show = AccountLogic.showQuota(probe);
+            quotaSection.setVisibility(show ? View.VISIBLE : View.GONE);
+            platformHint.setText(!probe.quotaDisplay.isEmpty()
+                    ? (en() ? "Manual quota switch on: it wins over the "
+                            + "automatic platform rule."
+                            : "已手动设置显示额度：以手动为准，不受平台"
+                            + "自动判定影响。")
+                    : AccountLogic.isClearlyNonAiAccount(probe)
+                    ? (en() ? "Non-AI account (mail/productivity): quota "
+                            + "hidden, no auto-fetch. Pick Custom to make "
+                            + "the platform explicit."
+                            : "非 AI 账号（邮箱/办公）：不显示额度、不自动"
+                            + "抓取。平台选「自定义」更明确。")
+                    : (en() ? "Muse / Gemini / ChatGPT show quota; "
+                            + "Custom (Outlook, Gmail, …) hides it."
+                            : "Muse / Gemini / ChatGPT 显示额度；自定义"
+                            + "（Outlook、Gmail 等）不显示。"));
+        };
         PlatformPicker platformPicker = new PlatformPicker(presetIdx, pos -> {
-            quotaSection.setVisibility(pos < 3 ? View.VISIBLE : View.GONE);
             if (pos < 3) {
                 platformInput.setText(AccountLogic.PLATFORM_PRESETS[pos][0]);
                 homeInput.setText(AccountLogic.PLATFORM_PRESETS[pos][1]);
@@ -3341,20 +3397,32 @@ public class MainActivity extends Activity {
                 }
                 quotaHint.setText(AccountLogic.quotaPageHint(
                         AccountLogic.PLATFORM_PRESETS[pos][0]));
+            } else {
+                // Custom: clear the preset tag (home URL kept), so a
+                // leftover "Muse" tag cannot resurrect quota on save.
+                platformInput.setText("");
             }
+            refreshQuotaVisibility.run();
         });
-        platformInput.addTextChangedListener(new TextWatcher() {
+        TextWatcher quotaVisWatcher = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {
-                String tag = s.toString().trim();
-                if (AccountLogic.isPresetPlatform(tag)) {
-                    quotaSection.setVisibility(View.VISIBLE);
-                } else if (!tag.isEmpty()) {
-                    quotaSection.setVisibility(View.GONE);
-                }
+                refreshQuotaVisibility.run();
             }
-        });
+        };
+        platformInput.addTextChangedListener(quotaVisWatcher);
+        homeInput.addTextChangedListener(quotaVisWatcher);
+        nameInput.addTextChangedListener(quotaVisWatcher);
+        quotaDisplaySpinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(AdapterView<?> p,
+                            View v, int pos, long id) {
+                        refreshQuotaVisibility.run();
+                    }
+                    @Override public void onNothingSelected(AdapterView<?> p) {}
+                });
+        refreshQuotaVisibility.run();
 
         // ---------- 环境信息（地区/时区/语言/机型/高级） ----------
         Spinner regionSpinner = new Spinner(this);
@@ -3586,8 +3654,10 @@ public class MainActivity extends Activity {
                 label(t("group_label")), groupInput, cookieImportBtn,
                 label(en() ? "—— Account ——" : "—— 账号 ——"),
                 label(en() ? "Platform preset" : "平台预设"), platformPicker.view,
+                platformHint,
                 label(en() ? "Platform tag" : "平台标签"), platformInput,
                 label(en() ? "Account home URL" : "账号首页 URL"), homeInput, pinnedBox,
+                label(en() ? "Show quota" : "显示额度"), quotaDisplaySpinner,
                 quotaSection,
                 label(en() ? "—— Environment ——" : "—— 环境信息 ——"),
                 label(en() ? "Region preset" : "地区预设"), styledSpinner(regionSpinner),
@@ -3742,6 +3812,7 @@ public class MainActivity extends Activity {
             e.platformTag = platformInput.getText().toString().trim();
             e.homeUrl = homeInput.getText().toString().trim();
             e.pinned = pinnedBox.isChecked();
+            e.quotaDisplay = quotaDisplayValue(quotaDisplaySpinner);
             if (qRem != e.quotaRemaining || qUsed != e.quotaUsed
                     || qTotal != e.quotaTotal) {
                 e.quotaUpdatedAt = System.currentTimeMillis();

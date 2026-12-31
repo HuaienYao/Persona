@@ -3,7 +3,7 @@
   "environments": [{
     "bookmarks": [],
     "note": "",
-    "createdAt": 1798676985338,
+    "createdAt": 1798680628844,
     "proxy": {
       "port": 1080,
       "pass": "p",
@@ -12,15 +12,15 @@
       "type": "socks5",
       "user": "u"
     },
-    "seed": -5540078646961278838,
+    "seed": 1728314796709226508,
     "identity": {
       "screenWidth": 360,
-      "languages": "zh-TW,zh,en-US,en",
-      "timezone": "Asia/Taipei",
+      "languages": "ja-JP,ja,en-US,en",
+      "timezone": "Asia/Tokyo",
       "screenHeight": 780,
       "dpr": 3,
       "userAgent": "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36",
-      "language": "zh-TW",
+      "language": "ja-JP",
       "deviceMemory": 8,
       "webglRenderer": "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
       "maxTouchPoints": 5,
@@ -34,7 +34,7 @@
     "name": "跨端样本",
     "lastUrl": "",
     "visitedDomains": [],
-    "uuid": "aab8c4d5-bfb9-4daf-820e-00cd3c294997",
+    "uuid": "7bef9309-688c-4cae-8ec3-db87ecd52ff4",
     "account": {
       "quotaUrl": "https://muse.ai/",
       "pinned": false,
@@ -44,21 +44,22 @@
       "approvalPendingAt": 0,
       "quotaTotal": -1,
       "quotaRegex": "已使用\\s*(\\d+(?:\\.\\d+)?)\\s*%",
-      "lastActiveAt": 1798676985338,
+      "lastActiveAt": 1798680628844,
       "quotaRemaining": -1,
       "homeUrl": "https://muse.ai/",
       "quotaUpdatedAt": 0,
       "quotaResetAt": 0,
       "quotaSelector": "",
+      "quotaDisplay": "",
       "quotaUsed": -1,
       "platformTag": "Muse",
       "quotaApiPath": "",
       "group": "",
       "quotaUnit": "%"
     },
-    "updatedAt": 1798676985338
+    "updatedAt": 1798680628844
   }],
   "format": "fbrowser-export",
-  "exportedAt": 1798676985338,
+  "exportedAt": 1798680628844,
   "version": 1
 }

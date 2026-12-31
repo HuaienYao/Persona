@@ -131,6 +131,7 @@ ACCOUNT_FIELDS = [
     ("quota_regex", "quotaRegex", ""),
     ("quota_threshold", "quotaThreshold", -1),
     ("quota_api_path", "quotaApiPath", ""),
+    ("quota_display", "quotaDisplay", ""),  # ""=auto, show/hide=手动
     # 待审批标记（毫秒，0=无）：只做检测提醒，审批必须用户手动点，
     # 本应用不自动点击/模拟点击任何审批卡。
     ("approval_pending_at", "approvalPendingAt", 0),

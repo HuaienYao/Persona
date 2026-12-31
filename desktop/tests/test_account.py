@@ -31,7 +31,8 @@ class AccountSyncTest(unittest.TestCase):
             quota_fetch_failed_at=0,
             quota_url="https://example.com/quota",
             quota_selector=".quota", quota_regex=r"(\d+)%",
-            quota_threshold=10, quota_api_path="/api/usage", approval_pending_at=1735689600000)
+            quota_threshold=10, quota_api_path="/api/usage", quota_display="hide",
+            approval_pending_at=1735689600000)
         env = syncformat.profile_to_sync_env(p)
         self.assertEqual(env["account"], {
             "platformTag": "Gemini", "group": "",
@@ -44,6 +45,7 @@ class AccountSyncTest(unittest.TestCase):
             "quotaUrl": "https://example.com/quota",
             "quotaSelector": ".quota", "quotaRegex": r"(\d+)%",
             "quotaThreshold": 10, "quotaApiPath": "/api/usage",
+            "quotaDisplay": "hide",
             "approvalPendingAt": 1735689600000})
         back = syncformat.sync_env_to_profile(env)
         for key in ("platform_tag", "home_url", "pinned", "last_active_at",
@@ -51,7 +53,7 @@ class AccountSyncTest(unittest.TestCase):
                     "quota_unit", "quota_reset_at", "quota_note",
                     "quota_updated_at", "quota_fetch_failed_at", "quota_url",
                     "quota_selector",
-                    "quota_regex", "quota_threshold", "quota_api_path",
+                    "quota_regex", "quota_threshold", "quota_api_path", "quota_display",
                     "approval_pending_at"):
             self.assertEqual(back[key], p[key], key)
 
@@ -201,6 +203,46 @@ class QuotaLogicTest(unittest.TestCase):
         self.assertFalse(app.show_quota(
             {"platform_tag": "自定义站",
              "home_url": "https://muse.ai/"}))
+        # 新建默认 Muse 标签残留在邮箱账号上：仍隐藏额度
+        self.assertFalse(app.show_quota(
+            {"name": "Outlook", "platform_tag": "Muse",
+             "home_url": "https://outlook.live.com/mail/0/"}))
+        self.assertFalse(app.show_quota(
+            {"name": "Outlook", "platform_tag": "Muse",
+             "home_url": "https://muse.ai/"}))
+        self.assertFalse(app.show_quota(
+            {"name": "邮箱号", "platform_tag": "Gemini",
+             "home_url": "https://mail.google.com/mail/u/0/"}))
+        # 真 AI 账号不误伤：去 Outlook 收过验证码、Gemini 的 google 域名
+        self.assertTrue(app.show_quota(
+            {"name": "Outlook注册的Claude", "platform_tag": "Muse",
+             "home_url": "https://muse.ai/",
+             "start_url": "https://outlook.live.com/mail/0/"}))
+        self.assertTrue(app.show_quota(
+            {"name": "Gemini号", "platform_tag": "Gemini",
+             "home_url": "https://gemini.google.com/"}))
+        # 每账号手动开关优先于自动判定
+        self.assertTrue(app.show_quota(
+            {"name": "Outlook", "platform_tag": "Muse",
+             "home_url": "https://outlook.live.com/",
+             "quota_display": "show"}))
+        self.assertFalse(app.show_quota(
+            {"name": "Muse号", "platform_tag": "Muse",
+             "home_url": "https://muse.ai/",
+             "quota_display": "hide"}))
+        self.assertTrue(app.show_quota(
+            {"name": "微博号", "platform_tag": "微博",
+             "quota_display": "show"}))
+        self.assertFalse(app.show_quota(
+            {"name": "微博号", "platform_tag": "微博",
+             "quota_display": "bogus"}))
+        # 同步字段往返 + 旧文件缺字段默认自动
+        acc = syncformat.account_to_sync({"quota_display": "hide"})
+        self.assertEqual(acc["quotaDisplay"], "hide")
+        back = syncformat.account_from_sync({"account": acc})
+        self.assertEqual(back["quota_display"], "hide")
+        old = syncformat.account_from_sync({"account": {"platformTag": "Muse"}})
+        self.assertEqual(old["quota_display"], "")
 
     def test_unset_not_low(self):
         self.assertFalse(app.quota_low({}))
