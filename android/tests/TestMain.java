@@ -493,6 +493,33 @@ public class TestMain {
         eq("create choices lang only", c5.language, "ko-KR");
         eq("create choices lang only languages", c5.languages,
                 "ko-KR,ko,en-US,en");
+        // region hint from node link name (random region at creation)
+        eq("link hint jp", Env.REGION_PRESETS[Env.regionPresetForLinkHint(
+                "vless://x@h:443#%E6%97%A5%E6%9C%AC%E4%B8%9C%E4%BA%AC-01")][0],
+                "jp");
+        eq("link hint hk", Env.REGION_PRESETS[Env.regionPresetForLinkHint(
+                "trojan://x@h:443#Hong%20Kong%20HK2")][0], "hk");
+        check("link hint unclear", Env.regionPresetForLinkHint(
+                "vless://x@h:443#node-01") == -1);
+        check("link hint empty", Env.regionPresetForLinkHint("") == -1);
+        // auth-flow gate: background automation stays out of signup
+        check("auth url signup", AccountLogic.isAuthFlowUrl(
+                "https://muse.ai/signup"));
+        check("auth url login", AccountLogic.isAuthFlowUrl(
+                "https://muse.ai/login?next=/"));
+        check("auth url meta host", AccountLogic.isAuthFlowUrl(
+                "https://auth.meta.com/complete-account"));
+        check("auth url birthday", AccountLogic.isAuthFlowUrl(
+                "https://muse.ai/onboarding/birthday"));
+        check("chat url not auth", !AccountLogic.isAuthFlowUrl(
+                "https://muse.ai/chat/abc"));
+        check("home url not auth", !AccountLogic.isAuthFlowUrl(
+                "https://muse.ai/"));
+        check("null url not auth", !AccountLogic.isAuthFlowUrl(null));
+        check("auth probe script markers",
+                AccountLogic.authFlowProbeScript().contains("完成账户创建")
+                && AccountLogic.authFlowProbeScript()
+                        .contains("input[type="));
     }
 
     static void testGroupNoteCookie() throws Exception {

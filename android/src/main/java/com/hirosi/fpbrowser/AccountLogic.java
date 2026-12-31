@@ -845,6 +845,58 @@ public final class AccountLogic {
     }
 
     /**
+     * Login / signup / verification flow URL. While the foreground page
+     * is in such a flow, background automation must stay out of the way:
+     * the hidden quota WebView loading muse.ai in the same profile in
+     * parallel (forced on a brand-new account's first page, since no
+     * quota was ever recorded) can disturb the Meta signup session and
+     * make the final submit fail; after an edit-save reload the quota
+     * attempt was already throttled, so the retry went through.
+     * Approval polling likewise must not run on signup pages.
+     */
+    public static boolean isAuthFlowUrl(String url) {
+        if (url == null) return false;
+        String u = url.trim().toLowerCase(Locale.ROOT);
+        if (!u.startsWith("https://") && !u.startsWith("http://")) return false;
+        String rest = u.substring(u.indexOf("://") + 3);
+        int slash = rest.indexOf('/');
+        String host = slash < 0 ? rest : rest.substring(0, slash);
+        String path = slash < 0 ? "/" : rest.substring(slash);
+        int q = path.indexOf('?');
+        if (q >= 0) path = path.substring(0, q);
+        if (host.startsWith("auth.") || host.startsWith("accounts.")
+                || host.startsWith("login.") || host.startsWith("signup.")) {
+            return true;
+        }
+        String[] markers = {"/login", "/signin", "/sign-in", "/signup",
+                "/sign-up", "/register", "/registration", "/auth",
+                "/oauth", "/checkpoint", "/challenge", "/verify",
+                "/verification", "/birthday", "/complete-account",
+                "/create-account", "/account-creation", "/onboarding"};
+        for (String m : markers) {
+            if (path.contains(m)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Page-content probe for auth flows whose URL gives nothing away
+     * (Meta "完成账户创建" name/birthday step can live on a plain
+     * muse.ai path). Returns 'auth' when a password field or signup /
+     * login wording is present, else ''. Read-only.
+     */
+    public static String authFlowProbeScript() {
+        return "(function(){try{"
+            + "if(document.querySelector('input[type=\"password\"]'))return 'auth';"
+            + "var t=(document.body&&document.body.innerText||'').slice(0,4000);"
+            + "var kw=['完成账户创建','完成帳戶建立','创建账户','建立帳戶','出生日期',"
+            + "'Complete account creation','Create your account','Date of birth',"
+            + "'アカウント作成','生年月日','계정 만들기','생년월일'];"
+            + "for(var i=0;i<kw.length;i++){if(t.indexOf(kw[i])>=0)return 'auth';}"
+            + "return '';}catch(e){return '';}})()";
+    }
+
+    /**
      * Is this account a Muse account for auto quota? Tag OR any known
      * URL on muse.ai. Old accounts created before platform presets have
      * an empty tag (shown as 其他) — requiring the tag meant auto-fetch

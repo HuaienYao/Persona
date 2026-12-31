@@ -266,6 +266,43 @@ public class Env {
         return null;
     }
 
+    /**
+     * Region preset index hinted by a proxy share-link's node name
+     * (fragment), or -1 when unclear. Used only when the user left the
+     * region on "random" at creation: a random timezone/language that
+     * contradicts the proxy IP's country is a classic signup-rejection
+     * signal, while node names usually state their country/city.
+     * Only unambiguous single-preset regions are matched.
+     */
+    public static int regionPresetForLinkHint(String link) {
+        if (link == null) return -1;
+        String s = link.toLowerCase(Locale.ROOT);
+        try {
+            s = java.net.URLDecoder.decode(s, "UTF-8");
+        } catch (Exception ignored) {}
+        String[][] hints = {
+            {"jp", "japan", "tokyo", "osaka", "日本", "东京", "東京", "大阪", "🇯🇵"},
+            {"sg", "singapore", "新加坡", "🇸🇬"},
+            {"hk", "hong kong", "hongkong", "香港", "🇭🇰"},
+            {"tw", "taiwan", "taipei", "台湾", "台灣", "台北", "臺北", "🇹🇼"},
+            {"kr", "korea", "seoul", "韩国", "韓國", "首尔", "首爾", "🇰🇷"},
+            {"uk", "united kingdom", "london", "英国", "英國", "伦敦", "倫敦", "🇬🇧"},
+            {"de", "germany", "frankfurt", "berlin", "德国", "德國", "法兰克福", "🇩🇪"},
+            {"au", "australia", "sydney", "澳大利亚", "澳洲", "悉尼", "🇦🇺"},
+            {"ca", "canada", "toronto", "加拿大", "多伦多", "🇨🇦"},
+        };
+        for (String[] h : hints) {
+            for (int i = 1; i < h.length; i++) {
+                if (s.contains(h[i])) {
+                    for (int j = 0; j < REGION_PRESETS.length; j++) {
+                        if (REGION_PRESETS[j][0].equals(h[0])) return j;
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
     /** Index of the preset matching current language+timezone, or -1. */
     public int regionPresetIndex() {
         for (int i = 0; i < REGION_PRESETS.length; i++) {

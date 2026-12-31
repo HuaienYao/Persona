@@ -2857,6 +2857,17 @@ public class MainActivity extends Activity {
                 || !Boolean.TRUE.equals(pageFinished.get(env.uuid));
         if (onReady != null) pendingReady.put(env.uuid, onReady);
 
+        // First-ever open of a brand-new environment: force the egress
+        // to be (re)prepared and re-applied before the first page loads,
+        // exactly like edit-save does (destroy + appliedProxyKey=null +
+        // force reload). Reusing the previous account's still-running
+        // proxy instance just because the key matches meant the new
+        // account's first signup attempt shared the previous account's
+        // live egress session; only after an edit-save (which restarts
+        // the proxy) did submit succeed.
+        boolean firstOpen = fresh
+                && (env.lastUrl == null || env.lastUrl.isEmpty());
+        if (firstOpen) appliedProxyKey = null;
         String key = AccountLogic.proxyKey(env);
         if (key.equals(appliedProxyKey)) {
             // Same egress already applied globally: resume + maybe load.
@@ -3048,10 +3059,20 @@ public class MainActivity extends Activity {
                         if (homeVisible) refreshHome();
                     }
                     probeForegroundUsage(env, view);
-                    final boolean firstOrFailed = env.quotaUpdatedAt == 0
-                            || env.quotaFetchFailedAt > env.quotaUpdatedAt;
-                    quotaHandler.postDelayed(() -> maybeAutoQuota(env,
-                            firstOrFailed, "页面加载完成"), 2500);
+                    // Never FORCE a quota fetch on page finish: on a
+                    // brand-new account quotaUpdatedAt==0 made this a
+                    // forced hidden-WebView load of muse.ai in the same
+                    // profile, in parallel with the Meta signup flow,
+                    // which disturbed the signup session (submit failed
+                    // until an edit-save reload, by when the attempt was
+                    // throttled). Automatic fetch respects the normal
+                    // throttle/backoff and the auth-flow gate; after
+                    // signup completes and lands on the chat page, the
+                    // next page-finish triggers it normally.
+                    if (!AccountLogic.isAuthFlowUrl(url)) {
+                        quotaHandler.postDelayed(() -> maybeAutoQuota(env,
+                                false, "页面加载完成"), 2500);
+                    }
                 }
             }
 
@@ -3589,6 +3610,32 @@ public class MainActivity extends Activity {
             return false;
         }
         alignToRealWebView(e);
+        // Region left on "random" + no manual tz/language: don't ship a
+        // random timezone/language that contradicts the egress IP (a
+        // signup-rejection signal the user then had to fix via edit).
+        // Node link naming its country -> that preset; direct (no
+        // proxy) -> the real device timezone/language, consistent
+        // with the direct IP and the unchangeable Accept-Language
+        // request header. Explicit user choices are never overridden.
+        if (regionSpinner.getSelectedItemPosition() == 0
+                && tzInput.getText().toString().trim().isEmpty()
+                && langInput.getText().toString().trim().isEmpty()) {
+            String linkText = linkInput.getText().toString().trim();
+            int hint = Env.regionPresetForLinkHint(linkText);
+            if (hint >= 0) {
+                e.applyRegionPreset(hint);
+            } else if (linkText.isEmpty()) {
+                String devTz = java.util.TimeZone.getDefault().getID();
+                String devLang = java.util.Locale.getDefault()
+                        .toLanguageTag();
+                if (Env.isValidTimezone(devTz)) e.timezone = devTz;
+                if (Env.isValidLanguage(devLang)) {
+                    e.language = devLang;
+                    e.languages = Env.languagesFor(devLang);
+                }
+                e.touch();
+            }
+        }
         int pos = picker.selected;
         if (pos < 3) {
             AccountLogic.applyPlatformPreset(e, platforms[pos]);
@@ -7099,6 +7146,35 @@ public class MainActivity extends Activity {
             quotaQueue.add(env.uuid);
             return;
         }
+        // Auth-flow gate (automatic fetch only; manual refresh is the
+        // user's explicit call): while this account's foreground page
+        // is in a login/signup/verification flow, do NOT load muse.ai
+        // in a parallel hidden WebView of the same profile — that
+        // disturbed the Meta signup session and the final submit
+        // failed. URL markers first, then a read-only content probe
+        // for flows hiding behind a plain muse.ai path. Deferring
+        // records no attempt, so the post-signup page triggers fetch.
+        if (!force && env == current && webView != null
+                && poolViews.get(env.uuid) == webView) {
+            if (AccountLogic.isAuthFlowUrl(webView.getUrl())) return;
+            final WebView fg = webView;
+            fg.evaluateJavascript(AccountLogic.authFlowProbeScript(),
+                    value -> {
+                        if ("auth".equals(decodeJsString(value))) {
+                            quotaDiagLog("跳过自动额度：前台在登录/注册流程中，"
+                                    + "不并行加载隐藏页打扰");
+                            return;
+                        }
+                        if (hiddenQuotaView == null
+                                && hiddenQuotaEnv != env
+                                && env == current
+                                && AccountLogic.quotaFetchEgressOk(
+                                        env, appliedProxyKey)) {
+                            startHiddenQuotaFetch(env, reason, false);
+                        }
+                    });
+            return;
+        }
         startHiddenQuotaFetch(env, reason, force);
     }
 
@@ -7425,6 +7501,7 @@ public class MainActivity extends Activity {
         if (!AccountLogic.showQuota(env)) return;
         if (!AccountLogic.isMuseAccount(env)) return;
         if (!AccountLogic.isMuseUrl(view.getUrl())) return;
+        if (AccountLogic.isAuthFlowUrl(view.getUrl())) return;
         view.evaluateJavascript(AccountLogic.museUsageWatchScript(), value -> {
             String text = decodeJsString(value);
             if (text.isEmpty()) return;
@@ -8049,6 +8126,9 @@ public class MainActivity extends Activity {
             Env e = store.byUuid(en.getKey());
             WebView wv = en.getValue();
             if (e == null || wv == null) continue;
+            // Never run approval detection/auto-click scripts on
+            // login/signup pages (e.g. Meta 完成账户创建 确认 step).
+            if (AccountLogic.isAuthFlowUrl(wv.getUrl())) continue;
             if (!AccountLogic.canRunInBackground(e, current)) continue;
             if (!Boolean.TRUE.equals(pageFinished.get(e.uuid))) continue;
             boolean auto = AccountLogic.effectiveAutoApprove(
