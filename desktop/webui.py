@@ -443,7 +443,7 @@ class WebUI:
                              "先点卡片启动账号再刷新额度")
         return port
 
-    def quota_refresh(self, p):
+    def quota_refresh(self, p, allow_background=True):
         """CDP 后台标签白名单导航读额度。成功返回解析 dict。
 
         标签必须是不激活的后台标签（new_background_tab）：旧版用
@@ -455,13 +455,56 @@ class WebUI:
                 raise ValueError("额度刷新进行中，稍后再试")
             self._quota_inflight.add(p["id"])
         try:
-            return self._quota_refresh_inner(p)
+            return self._quota_refresh_inner(p, allow_background)
         finally:
             with self.lock:
                 self._quota_inflight.discard(p["id"])
 
-    def _quota_refresh_inner(self, p):
+    def _quota_from_existing_tab(self, p, port):
+        """优先复用账号已有 muse.ai 标签只读额度：正文已有用量直接读，
+        或在该页上下文同源直读已学到的接口（quota_api_path，手机同步
+        过来）。不开新标签、不导航、不点击用户页面。读不到返回 None，
+        由后台标签白名单导航兜底。"""
+        try:
+            tabs = cdp.muse_tabs(port)
+        except Exception:
+            return None
+        for tab in tabs[:3]:
+            try:
+                client = cdp.CDPClient(tab["webSocketDebuggerUrl"])
+            except Exception:
+                continue
+            try:
+                r = client.evaluate(cdp.QUOTA_READONLY_JS, timeout=10)
+                if isinstance(r, dict) and r.get("usage_text"):
+                    parsed = cdp.parse_usage_text(r["usage_text"])
+                    if parsed and parsed.get("used_percent") is not None:
+                        return parsed
+                api_path = (p.get("quota_api_path") or "").strip()
+                if api_path:
+                    r = client.evaluate(
+                        cdp.quota_api_fetch_js(api_path), timeout=15)
+                    if isinstance(r, dict) and r.get("status") == 200:
+                        parsed = (cdp.parse_usage_json(r.get("body"))
+                                  or cdp.parse_usage_text(r.get("body")))
+                        if parsed and parsed.get("used_percent") is not None:
+                            return parsed
+            except Exception:
+                continue
+            finally:
+                client.close()
+        return None
+
+    def _quota_refresh_inner(self, p, allow_background=True):
         port = self._cdp_port(p)
+        parsed = self._quota_from_existing_tab(p, port)
+        if parsed:
+            return parsed
+        if not allow_background:
+            # 自动刷新轻量静默：无可用标签就跳过等下轮，不开新标签
+            # 占内存、不弹窗不抢焦点；手动刷新才后台标签兜底。
+            raise ValueError("无可用 muse.ai 标签，自动刷新跳过")
+        # 手动刷新且没有可用已有标签：后台标签白名单导航兜底
         tab = cdp.new_background_tab(port, "https://muse.ai/")
         tab_id = tab.get("id")
         try:
@@ -504,7 +547,7 @@ class WebUI:
         if not A.show_quota(p):
             raise ValueError("自定义/非 AI 平台账号不显示额度")
         try:
-            parsed = self.quota_refresh(p)
+            parsed = self.quota_refresh(p, allow_background=not v.get("auto"))
         except Exception:
             with self.lock:
                 p["quota_fetch_failed_at"] = _now_ms()
@@ -1120,9 +1163,18 @@ class WebUI:
             with self.lock:
                 targets = self._quota_targets()
             for p in targets:
+                # 自动刷新只复用已有标签：没有就静默跳过、不记尝试，
+                # 下一分钟仅轻量查一次标签列表，用户打开 muse.ai
+                # 后即可读；不开新标签占内存。
+                port = self.running.get(p["id"])
+                try:
+                    if not port or not cdp.muse_tabs(port):
+                        continue
+                except Exception:
+                    continue
                 self._quota_last_attempt[p["id"]] = _now_ms()
                 try:
-                    self.act_quota_refresh({"id": p["id"]})
+                    self.act_quota_refresh({"id": p["id"], "auto": True})
                 except Exception:
                     pass  # 失败已记 quota_fetch_failed_at，10 分钟后再试
 

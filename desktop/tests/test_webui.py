@@ -93,6 +93,59 @@ class WebUITest(unittest.TestCase):
         self.assertIn(("close_tab", "BG1"), events)
         self.assertNotIn(p["id"], self.ui._quota_inflight)
 
+    def test_quota_reuses_existing_muse_tab(self):
+        # 已有 muse.ai 标签：只读正文/同源接口直读，不开新标签不点击
+        d = self.ui.act_create({"name": "A", "platform": "Muse"})
+        p = self.ui.store.profiles[0]
+        p["quota_api_path"] = "/api/usage"
+        self.ui.running[p["id"]] = 19222
+        scripts = []
+        class FakeClient:
+            def __init__(self, ws): pass
+            def evaluate(self, expr, timeout=10):
+                scripts.append(expr)
+                if "innerText" in expr:
+                    return {"usage_text": None}
+                return {"status": 200,
+                        "body": '{"usedPercent": 25, "resetAt": "2026-01-06"}'}
+            def close(self): pass
+        orig = (webui.cdp.is_alive, webui.cdp.muse_tabs,
+                webui.cdp.new_background_tab, webui.cdp.CDPClient)
+        webui.cdp.is_alive = lambda port: True
+        webui.cdp.muse_tabs = lambda port: [
+            {"id": "T1", "url": "https://muse.ai/chat",
+             "webSocketDebuggerUrl": "ws://127.0.0.1/T1"}]
+        webui.cdp.new_background_tab = lambda port, url: (_ for _ in ()).throw(
+            AssertionError("有可用标签时不应开新标签"))
+        webui.cdp.CDPClient = FakeClient
+        try:
+            parsed = self.ui.quota_refresh(p)
+        finally:
+            (webui.cdp.is_alive, webui.cdp.muse_tabs,
+             webui.cdp.new_background_tab, webui.cdp.CDPClient) = orig
+        self.assertEqual(parsed["used_percent"], 25)
+        self.assertEqual(parsed["remaining_percent"], 75)
+        self.assertTrue(any("/api/usage" in x for x in scripts))
+        self.assertFalse(any(".click()" in x for x in scripts))
+
+    def test_quota_auto_no_tab_skips_without_new_tab(self):
+        # 自动刷新静默轻量：无已有标签跳过，绝不开新标签占内存
+        d = self.ui.act_create({"name": "A", "platform": "Muse"})
+        p = self.ui.store.profiles[0]
+        self.ui.running[p["id"]] = 19222
+        orig = (webui.cdp.is_alive, webui.cdp.muse_tabs,
+                webui.cdp.new_background_tab)
+        webui.cdp.is_alive = lambda port: True
+        webui.cdp.muse_tabs = lambda port: []
+        webui.cdp.new_background_tab = lambda port, url: (_ for _ in ()).throw(
+            AssertionError("自动刷新不应开新标签"))
+        try:
+            with self.assertRaises(ValueError):
+                self.ui.quota_refresh(p, allow_background=False)
+        finally:
+            (webui.cdp.is_alive, webui.cdp.muse_tabs,
+             webui.cdp.new_background_tab) = orig
+
     def test_quota_failure_throttled_and_staggered(self):
         # 回归：刷新失败不更新 quota_updated_at，旧逻辑每分钟重试开标签。
         now = 10**12

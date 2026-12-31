@@ -902,3 +902,97 @@ def parse_usage_text(text):
         "reset_text": reset_text,
         "extra_text": extra_text,
     }
+
+
+# ---------------------------------------------------------------------------
+# 复用已有 muse.ai 标签只读额度（不开新标签、不导航、不点击用户页面）
+# ---------------------------------------------------------------------------
+
+def muse_tabs(port, timeout=3):
+    """账号窗口里已有的 muse.ai 页面标签（不新建）。"""
+    from urllib.parse import urlparse
+    out = []
+    for t in page_targets(port, timeout=timeout):
+        try:
+            host = (urlparse(t.get("url") or "").hostname or "").lower()
+        except ValueError:
+            continue
+        if host == "muse.ai" or host.endswith(".muse.ai"):
+            out.append(t)
+    return out
+
+
+# 只读：页面正文里已有用量文字才截取返回，绝不点击/导航。
+QUOTA_READONLY_JS = r"""
+(() => {
+  const bodyText = (document.body && document.body.innerText) || '';
+  const m = bodyText.match(/已使用\s*\d+(?:\.\d+)?\s*%|used\s*\d+(?:\.\d+)?\s*%/i);
+  if (!m) return {usage_text: null};
+  const start = Math.max(0, m.index - 200);
+  return {usage_text: bodyText.slice(start, m.index + m[0].length + 800).trim()};
+})()
+""".strip()
+
+
+def quota_api_fetch_js(path):
+    """在已有 muse.ai 页上下文同源直读已学到的用量接口（带登录态）。
+
+    path 只允许站内绝对路径，JS 侧再校验同源；不改页面、不导航。
+    """
+    p = str(path or "").strip()
+    if not p.startswith("/") or p.startswith("//") or "://" in p:
+        raise ValueError("额度接口路径不合法")
+    return (
+        "(async () => { try {"
+        " const u = new URL(%s, location.href);"
+        " if (u.origin !== location.origin) return {status: 0, body: ''};"
+        " const r = await fetch(u.pathname, {credentials: 'include',"
+        " headers: {'accept': 'application/json'}});"
+        " const t = await r.text();"
+        " return {status: r.status, body: t.slice(0, 20000)};"
+        " } catch (e) { return {status: 0, body: ''}; } })()"
+        % json.dumps(p))
+
+
+def parse_usage_json(body):
+    """解析用量接口 JSON（与安卓 parseMuseUsageJson 同规则），无数字返回 None。"""
+    if not body or not isinstance(body, str):
+        return None
+    def num(keys):
+        m = re.search(r'"(?:%s)"\s*:\s*(-?\d+(?:\.\d+)?)' % keys,
+                      body, re.IGNORECASE)
+        return float(m.group(1)) if m else None
+    used = num(r"usedPercent|usagePercent|percentUsed|usedPercentage"
+               r"|usagePercentage|used_percent|percent_used")
+    if used is None:
+        frac = num(r"usedFraction|usageFraction|usedRatio|usageRatio")
+        if frac is not None:
+            used = frac * 100 if frac <= 1 else frac
+    if used is None:
+        rem = num(r"remainingPercent|percentRemaining"
+                  r"|remainingPercentage|remaining_percent")
+        if rem is not None:
+            used = 100 - rem
+    if used is None:
+        u = num(r"usedAmount|usedTokens|usedCredits|usedUnits|consumed")
+        total = num(r"totalAmount|totalTokens|totalCredits|totalUnits"
+                    r"|limit|quota")
+        if u is not None and total:
+            used = u / total * 100
+    if used is None or used < 0 or used > 100:
+        return None
+    reset_text = None
+    m = re.search(r'"(?:resetAt|resetsAt|reset_at|renewsAt|renewalDate'
+                  r'|periodEnd|expiresAt)"\s*:\s*"(\d{4})-(\d{2})-(\d{2})',
+                  body)
+    if m:
+        reset_text = "%d月%d日" % (int(m.group(2)), int(m.group(3)))
+    extra = num(r"extraRemaining|extraCredits|creditsRemaining"
+                r"|tokensRemaining|bonusRemaining|extraTokens")
+    extra_text = None
+    if extra and extra > 0:
+        extra_text = ("剩余 %g 亿个词元" % (extra / 1e8) if extra >= 1e8
+                      else "剩余 %g 词元" % extra)
+    return {"used_percent": _clean_num(used),
+            "remaining_percent": _clean_num(100 - used),
+            "reset_text": reset_text, "extra_text": extra_text}
