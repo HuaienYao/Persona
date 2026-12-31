@@ -934,6 +934,34 @@ public class TestMain {
         check("approval script never clicks", !ascript.contains(".click(")
                 && !ascript.contains("dispatchEvent"));
 
+        // Muse auto-approval logic + opt-in script + per-account override
+        eq("autoApprove norm", AccountLogic.normalizeAutoApprove(" ON "), "on");
+        eq("autoApprove norm bad", AccountLogic.normalizeAutoApprove("xyz"), "");
+        Env mAuto = Env.createRandom("Muse-Auto");
+        AccountLogic.applyPlatformPreset(mAuto, "Muse");
+        Env gAuto = Env.createRandom("Gem-Auto");
+        AccountLogic.applyPlatformPreset(gAuto, "Gemini");
+        check("autoApprove off when global off",
+                !AccountLogic.effectiveAutoApprove(mAuto, false));
+        check("autoApprove on for Muse when global on",
+                AccountLogic.effectiveAutoApprove(mAuto, true));
+        check("autoApprove off for Gemini when global on",
+                !AccountLogic.effectiveAutoApprove(gAuto, true));
+        mAuto.autoApprove = "off";
+        gAuto.autoApprove = "on";
+        check("autoApprove explicit off wins",
+                !AccountLogic.effectiveAutoApprove(mAuto, true));
+        check("autoApprove explicit on wins",
+                AccountLogic.effectiveAutoApprove(gAuto, false));
+        String maScript = AccountLogic.museAutoApproveScript(
+                "允许,Allow,确认执行", true);
+        check("museAuto script checks muse.ai", maScript.contains("muse.ai"));
+        check("museAuto script excludes notification", maScript.contains("notification"));
+        check("museAuto script embeds custom keyword", maScript.contains("确认执行"));
+        String fbScript = AccountLogic.museAutoApproveFallbackClickScript("12345");
+        check("fallback click checks ts token", fbScript.contains("12345")
+                && fbScript.contains(".click()"));
+
         // account fields + groups sync round-trip
         Env acc = Env.createRandom("同步账号");
         AccountLogic.applyPlatformPreset(acc, "Gemini");
@@ -943,6 +971,7 @@ public class TestMain {
         acc.quotaUrl = "https://example.com/usage";
         acc.quotaSelector = "#remain"; acc.quotaRegex = "(\\d+)";
         acc.quotaThreshold = 10; acc.approvalPendingAt = 987654321L;
+        acc.autoApprove = "on";
         GroupChat grp = GroupChat.create("跨平台群");
         grp.memberUuids.add(acc.uuid);
         grp.memberUuids.add(m1.uuid);
@@ -958,6 +987,7 @@ public class TestMain {
                 && back.get(0).quotaResetAt == 123456789L
                 && back.get(0).quotaThreshold == 10);
         check("sync approval pending", back.get(0).approvalPendingAt == 987654321L);
+        eq("sync autoApprove", back.get(0).autoApprove, "on");
         List<GroupChat> groupsBack = SyncFormat.parseGroups(exported);
         eq("sync groups count", groupsBack.size(), 1);
         eq("sync group members", groupsBack.get(0).memberUuids.size(), 2);

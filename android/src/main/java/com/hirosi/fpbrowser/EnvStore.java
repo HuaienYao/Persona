@@ -22,8 +22,9 @@ public class EnvStore {
     public String currentUuid;
     /** Keep-alive WebView pool size, 1..5 (default 3; 1 = single mode). */
     public int keepAliveCount = 3;
-    /** Approval-card detection + reminder (never auto-clicks). */
+    /** Approval-card detection + reminder + optional Muse auto-click. */
     public boolean approvalDetectEnabled = true;
+    public boolean approvalAutoClick = false;
     public String approvalKeywords = AccountLogic.DEFAULT_APPROVAL_KEYWORDS;
     /** Immersive fullscreen browser (floating ball) vs resident toolbars. */
     public boolean immersive = true;
@@ -59,6 +60,7 @@ public class EnvStore {
             keepAliveCount = AccountLogic.KeepAlivePool.clampCapacity(
                     root.optInt("keepAliveCount", 3));
             approvalDetectEnabled = root.optBoolean("approvalDetectEnabled", true);
+            approvalAutoClick = root.optBoolean("approvalAutoClick", false);
             approvalKeywords = root.optString("approvalKeywords",
                     AccountLogic.DEFAULT_APPROVAL_KEYWORDS);
             immersive = root.optBoolean("immersive", true);
@@ -90,6 +92,7 @@ public class EnvStore {
             if (currentUuid != null) root.put("currentUuid", currentUuid);
             root.put("keepAliveCount", keepAliveCount);
             root.put("approvalDetectEnabled", approvalDetectEnabled);
+            root.put("approvalAutoClick", approvalAutoClick);
             root.put("approvalKeywords", approvalKeywords);
             root.put("immersive", immersive);
             root.put("autoQuotaEnabled", autoQuotaEnabled);

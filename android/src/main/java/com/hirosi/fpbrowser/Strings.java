@@ -151,9 +151,11 @@ public final class Strings {
         put("menu_keepalive_sub", "同时在线账号数，16GB 运存推荐 3",
                 "Accounts online at once; 3 recommended on 16GB RAM");
         put("n_accounts", "%d 个", "%d");
-        put("menu_approval", "审批提醒", "Approval alerts");
-        put("menu_approval_sub", "只提醒不自动点，由你手动确认",
-                "Alerts only, never auto-clicks");
+        put("menu_approval", "审批提醒与自动允许", "Approval alerts & auto-allow");
+        put("menu_approval_sub", "Muse 可开启全自动允许，关闭则仅提醒",
+                "Optional Muse auto-allow; alerts only when off");
+        put("auto_approve_badge", "⚡ 自动允许", "⚡ Auto-Allow");
+        put("manual_approve_badge", "🛡 仅手动", "🛡 Manual");
         put("menu_storage", "存储占用", "Storage usage");
         put("menu_storage_sub", "应用数据与缓存大小", "App data and cache size");
         put("menu_about", "关于与局限说明", "About & limitations");

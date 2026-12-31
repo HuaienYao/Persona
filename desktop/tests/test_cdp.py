@@ -434,6 +434,39 @@ class ScriptSafetyTest(unittest.TestCase):
         self.assertIn("usage_text", js)
         self.assertIn("clicked", js)
 
+    def test_muse_auto_approve_js_guards_and_keywords(self):
+        kws = cdp.parse_approval_keywords("允许，Allow; Approve")
+        self.assertEqual(kws, ["允许", "Allow", "Approve"])
+        self.assertEqual(cdp.parse_approval_keywords("   "),
+                         ["允许", "批准", "Allow", "Approve"])
+        js = cdp.muse_auto_approve_js("允许,Allow,确认执行")
+        self.assertIn("muse.ai", js)
+        self.assertIn("MUSE_ONLY = true", js)
+        self.assertIn("确认执行", js)
+        self.assertIn("personaApprTs", js)
+        self.assertIn("通知", js)
+        self.assertIn("microphone", js)
+        self.assertIn("action: 'click'", js)
+        js_any = cdp.muse_auto_approve_js(None, muse_only=False)
+        self.assertIn("MUSE_ONLY = false", js_any)
+
+    def test_dispatch_trusted_click_sends_mouse_sequence(self):
+        recorded = []
+
+        class StubClient:
+            def call(self, method, params=None, timeout=10):
+                recorded.append((method, params))
+                return {}
+
+        cdp.dispatch_trusted_click(StubClient(), 120.4, 240.6)
+        self.assertEqual([p["type"] for _, p in recorded],
+                         ["mouseMoved", "mousePressed", "mouseReleased"])
+        self.assertTrue(all(m == "Input.dispatchMouseEvent"
+                            for m, _ in recorded))
+        self.assertEqual(recorded[1][1]["x"], 120)
+        self.assertEqual(recorded[1][1]["y"], 241)
+        self.assertEqual(recorded[1][1]["button"], "left")
+
 
 if __name__ == "__main__":
     unittest.main()

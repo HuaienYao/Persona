@@ -126,6 +126,10 @@ public class MainActivity extends Activity {
     private String pendingQuotaUuid;
     private Button broadcastBtn;
     private Button approvalBtn;
+    private final Map<String, Integer> autoApprovedCounts = new HashMap<>();
+    private final List<String> autoApproveLogs = new ArrayList<>();
+    private final Map<String, Long> autoApproveCooldown = new HashMap<>();
+    private TextView homeAutoApprovePill;
     private final android.os.Handler approvalHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable approvalPoll = new Runnable() {
@@ -140,7 +144,13 @@ public class MainActivity extends Activity {
                     && AccountLogic.isMuseAccount(current)) {
                 maybeAutoQuota(current, false, "定时检查");
             }
-            approvalHandler.postDelayed(this, 5000);
+            boolean fast = store != null && store.approvalAutoClick;
+            if (!fast && store != null) {
+                for (Env pe : store.envs) {
+                    if ("on".equals(pe.autoApprove)) { fast = true; break; }
+                }
+            }
+            approvalHandler.postDelayed(this, fast ? 1800 : 5000);
         }
     };
     private List<String> broadcastQueue;
@@ -1355,6 +1365,29 @@ public class MainActivity extends Activity {
         return pos == 1 ? "show" : pos == 2 ? "hide" : "";
     }
 
+    /** Per-account auto-approve switch: follow global / always on / manual only. */
+    private Spinner autoApproveSpinner(String currentMode) {
+        Spinner sp = new Spinner(this);
+        boolean gOn = store != null && store.approvalAutoClick;
+        sp.setAdapter(themedAdapter(en()
+                ? new String[]{
+                        "Follow global (currently " + (gOn ? "ON" : "OFF") + ")",
+                        "Always auto-allow",
+                        "Manual only (alerts)"}
+                : new String[]{
+                        "跟随全局（当前：" + (gOn ? "开启" : "关闭") + "）",
+                        "始终自动允许",
+                        "仅提醒不自动点"}));
+        sp.setSelection("on".equals(currentMode) ? 1
+                : "off".equals(currentMode) ? 2 : 0);
+        return styledSpinner(sp);
+    }
+
+    private static String autoApproveValue(Spinner sp) {
+        int pos = sp.getSelectedItemPosition();
+        return pos == 1 ? "on" : pos == 2 ? "off" : "";
+    }
+
     private CheckBox styledCheck(CheckBox cb) {
         cb.setTextColor(cText());
         cb.setTextSize(14);
@@ -1670,6 +1703,42 @@ public class MainActivity extends Activity {
         homeSubtitle = text("", 12, Color.WHITE, true);
         homeSubtitle.setPadding(0, dp(4), 0, 0);
         homeHead.addView(homeSubtitle);
+
+        LinearLayout quickBar = new LinearLayout(this);
+        quickBar.setOrientation(LinearLayout.HORIZONTAL);
+        quickBar.setGravity(Gravity.CENTER_VERTICAL);
+        quickBar.setPadding(0, dp(8), 0, 0);
+        homeAutoApprovePill = text("", 11, Color.WHITE, true);
+        homeAutoApprovePill.setPadding(dp(11), dp(5), dp(11), dp(5));
+        homeAutoApprovePill.setOnClickListener(v -> {
+            store.approvalAutoClick = !store.approvalAutoClick;
+            store.save();
+            refreshAutoApprovePill();
+            refreshHome();
+            toast(store.approvalAutoClick
+                    ? (en() ? "Muse auto-allow ON (no manual tap needed)"
+                            : "已开启 Muse 自动审批（无需手动点允许）")
+                    : (en() ? "Muse auto-allow OFF (alerts only)"
+                            : "已关闭 Muse 自动审批（改为仅提醒）"));
+        });
+        quickBar.addView(homeAutoApprovePill);
+        TextView apprRulesBtn = text(en() ? "⚙ Rules / Log" : "⚙ 规则/日志",
+                11, 0xEEFFFFFF, true);
+        apprRulesBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        GradientDrawable rulesBg = new GradientDrawable();
+        rulesBg.setColor(0x26FFFFFF);
+        rulesBg.setCornerRadius(dp(999));
+        apprRulesBtn.setBackground(rulesBg);
+        LinearLayout.LayoutParams rulesLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rulesLp.setMargins(dp(8), 0, 0, 0);
+        apprRulesBtn.setLayoutParams(rulesLp);
+        apprRulesBtn.setOnClickListener(v -> showApprovalSettings());
+        quickBar.addView(apprRulesBtn);
+        homeHead.addView(quickBar);
+        refreshAutoApprovePill();
+
         homePage.addView(homeHead);
 
         // Active-filter hint (only when filtering) + pool-health hint
@@ -1934,7 +2003,31 @@ public class MainActivity extends Activity {
             return true;
         });
 
-        // alerts first (broadcast / approval), as tinted cards
+        // alerts first (broadcast / approval / auto-approve quick toggle), as tinted cards
+        if (current != null && (AccountLogic.isMuseAccount(current)
+                || !AccountLogic.normalizeAutoApprove(current.autoApprove).isEmpty())) {
+            boolean eff = AccountLogic.effectiveAutoApprove(
+                    current, store.approvalAutoClick);
+            layout.addView(alertCard("sparkle",
+                    eff ? 0xFF1F9D63 : cAccent(),
+                    eff ? (en() ? "Muse auto-allow: ON" : "⚡ Muse 自动允许：已开启")
+                        : (en() ? "Muse auto-allow: OFF" : "🛡 Muse 自动允许：已关闭"),
+                    eff ? (en() ? "Tap to switch this account to manual alerts"
+                                : "点此关闭当前账号自动允许（改为仅提醒）")
+                        : (en() ? "Tap to enable automatic Allow clicks for this account"
+                                : "点此为当前账号开启全自动点允许"),
+                    () -> {
+                        current.autoApprove = eff ? "off" : "on";
+                        current.touch();
+                        store.save();
+                        if (dlg[0] != null) dlg[0].dismiss();
+                        toast(eff
+                                ? (en() ? "Auto-allow OFF for " + current.name
+                                        : "已关闭「" + current.name + "」自动允许")
+                                : (en() ? "Auto-allow ON for " + current.name
+                                        : "已开启「" + current.name + "」自动允许"));
+                    }));
+        }
         int pending = 0;
         for (Env e : store.envs) if (e.approvalPendingAt > 0) pending++;
         if (pending > 0) {
@@ -2315,6 +2408,7 @@ public class MainActivity extends Activity {
             }
         }
         refreshPoolHint();
+        refreshAutoApprovePill();
         homeCards.removeAllViews();
         List<Env> shown = AccountLogic.filterAndSort(store.envs,
                 homeQuery, accountPlatformFilter, accountGroupFilter,
@@ -2327,6 +2421,25 @@ public class MainActivity extends Activity {
             return;
         }
         for (Env e : shown) homeCards.addView(accountCard(e));
+    }
+
+    private void refreshAutoApprovePill() {
+        if (homeAutoApprovePill == null || store == null) return;
+        boolean on = store.approvalAutoClick;
+        int totalCnt = 0;
+        for (Integer c : autoApprovedCounts.values()) totalCnt += c;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(999));
+        bg.setColor(on ? 0xE61F9D63 : 0x26FFFFFF);
+        if (!on) bg.setStroke(Math.max(1, dp(1)), 0x44FFFFFF);
+        homeAutoApprovePill.setBackground(bg);
+        homeAutoApprovePill.setText(on
+                ? (en() ? "⚡ Muse Auto-Allow: ON"
+                        + (totalCnt > 0 ? " (" + totalCnt + ")" : "")
+                        : "⚡ Muse 自动审批：已开启"
+                        + (totalCnt > 0 ? "（已允许 " + totalCnt + "）" : ""))
+                : (en() ? "🛡 Muse Auto-Allow: OFF (tap)"
+                        : "🛡 Muse 自动审批：已关闭（点此开启）"));
     }
 
     /** Pool-health summary line under the banner (tap -> proxy pool). */
@@ -2354,6 +2467,21 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void addWrappedChips(LinearLayout parent, List<TextView> chips) {
+        if (chips.isEmpty()) return;
+        LinearLayout row = null;
+        for (int i = 0; i < chips.size(); i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, dp(3), 0, 0);
+                parent.addView(row);
+            }
+            row.addView(chips.get(i));
+        }
+    }
+
     private View accountCard(Env e) {
         LinearLayout card = cardLayout();
         LinearLayout row = new LinearLayout(this);
@@ -2371,29 +2499,37 @@ public class MainActivity extends Activity {
         nameRow.addView(name);
         if (e.pinned) nameRow.addView(chip(t("pinned"), cAccent(), false));
         col.addView(nameRow);
-        LinearLayout tagRow = new LinearLayout(this);
-        tagRow.setOrientation(LinearLayout.HORIZONTAL);
-        tagRow.setPadding(0, dp(2), 0, 0);
+        List<TextView> tagChips = new ArrayList<>();
         if (e.platformTag != null && !e.platformTag.isEmpty()) {
-            tagRow.addView(chip(e.platformTag,
+            tagChips.add(chip(e.platformTag,
                     platformColor(e.platformTag), true));
         }
         boolean online = poolViews.containsKey(e.uuid);
-        tagRow.addView(chip(t(e == current ? "current"
+        tagChips.add(chip(t(e == current ? "current"
                 : online ? "online" : "offline"),
                 online ? 0xFF2E9E5B : cMuted(), false));
         if (e.group != null && !e.group.trim().isEmpty()) {
-            tagRow.addView(chip(e.group.trim(), cAccent(), false));
+            tagChips.add(chip(e.group.trim(), cAccent(), false));
+        }
+        boolean autoEff = store != null && AccountLogic.effectiveAutoApprove(
+                e, store.approvalAutoClick);
+        if (autoEff) {
+            Integer cnt = autoApprovedCounts.get(e.uuid);
+            String lbl = t("auto_approve_badge")
+                    + (cnt != null && cnt > 0 ? " · " + cnt : "");
+            tagChips.add(chip(lbl, 0xFF1F9D63, false));
+        } else if ("off".equals(AccountLogic.normalizeAutoApprove(e.autoApprove))) {
+            tagChips.add(chip(t("manual_approve_badge"), cMuted(), false));
         }
         if (e.approvalPendingAt > 0) {
-            tagRow.addView(chip(t("pending_approval"), 0xFFD64545, true));
+            tagChips.add(chip(t("pending_approval"), 0xFFD64545, true));
         }
-        col.addView(tagRow);
+        addWrappedChips(col, tagChips);
         if (e.note != null && !e.note.trim().isEmpty()) {
             TextView noteView = text(e.note.trim(), 11, cMuted(), false);
             noteView.setSingleLine(true);
             noteView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            noteView.setPadding(0, dp(2), 0, 0);
+            noteView.setPadding(0, dp(3), 0, 0);
             col.addView(noteView);
         }
         row.addView(col, new LinearLayout.LayoutParams(
@@ -3080,7 +3216,27 @@ public class MainActivity extends Activity {
                             ? "quota_entry_muse_sub" : "quota_entry_sub"),
                     () -> showQuotaEdit(e));
         }
+        boolean curAuto = AccountLogic.effectiveAutoApprove(
+                e, store.approvalAutoClick);
         groups.add(actions
+                .addBadge("sparkle",
+                        curAuto ? (en() ? "Turn off auto-allow"
+                                        : "关闭此账号自动审批")
+                                : (en() ? "Turn on auto-allow"
+                                        : "开启此账号自动审批"),
+                        en() ? "Auto-click Allow on Muse approval cards"
+                             : "Muse 出现审批卡时自动点击允许",
+                        curAuto ? t("enabled") : t("disabled"), () -> {
+                            e.autoApprove = curAuto ? "off" : "on";
+                            e.touch();
+                            store.save();
+                            toast(curAuto
+                                    ? (en() ? "Auto-allow OFF for " + e.name
+                                            : "已关闭「" + e.name + "」自动允许")
+                                    : (en() ? "Auto-allow ON for " + e.name
+                                            : "已开启「" + e.name + "」自动允许"));
+                            showEnvManager();
+                        })
                 .addBadge("pin", t(e.pinned ? "unpin" : "pinned"),
                         t("pin_sub"),
                         e.pinned ? t("pinned") : null, () -> {
@@ -3206,6 +3362,9 @@ public class MainActivity extends Activity {
         Spinner quotaDisplaySpinner = quotaDisplaySpinner("");
         layout.addView(label(en() ? "Show quota" : "显示额度"));
         layout.addView(quotaDisplaySpinner);
+        Spinner autoApproveSp = autoApproveSpinner("");
+        layout.addView(label(en() ? "Muse auto-allow" : "Muse 自动审批（自动点允许）"));
+        layout.addView(autoApproveSp);
         layout.addView(label(t("name")));
         layout.addView(nameInput);
         layout.addView(label(t("group_label")));
@@ -3252,11 +3411,13 @@ public class MainActivity extends Activity {
         SheetAction createAndOpen = () -> createNewAccount(
                 platforms, picker, nameInput, linkInput, regionSpinner,
                 tzInput, langInput, deviceSpinner, noteInput, groupInput,
-                cookieInput, cookieDomainInput, quotaDisplaySpinner, true);
+                cookieInput, cookieDomainInput, quotaDisplaySpinner,
+                autoApproveSp, true);
         SheetAction createOnly = () -> createNewAccount(
                 platforms, picker, nameInput, linkInput, regionSpinner,
                 tzInput, langInput, deviceSpinner, noteInput, groupInput,
-                cookieInput, cookieDomainInput, quotaDisplaySpinner, false);
+                cookieInput, cookieDomainInput, quotaDisplaySpinner,
+                autoApproveSp, false);
         showFormSheet(t("new_account_title"), t("new_account_sub"),
                 layout, true, t("create_open"), cAccent(), createAndOpen,
                 t("create_only"), createOnly, t("cancel"));
@@ -3276,6 +3437,7 @@ public class MainActivity extends Activity {
                                      EditText cookieInput,
                                      EditText cookieDomainInput,
                                      Spinner quotaDisplaySpinner,
+                                     Spinner autoApproveSp,
                                      boolean open) {
         String name = nameInput.getText().toString().trim();
         Env e = Env.createRandom(name.isEmpty()
@@ -3300,6 +3462,7 @@ public class MainActivity extends Activity {
         e.note = noteInput.getText().toString().trim();
         e.group = groupInput.getText().toString().trim();
         e.quotaDisplay = quotaDisplayValue(quotaDisplaySpinner);
+        e.autoApprove = autoApproveValue(autoApproveSp);
         String link = linkInput.getText().toString().trim();
         String linkDesc = link.isEmpty() ? null : applyLinkToEnv(e, link);
         // Validate cookies before creating so bad input keeps the sheet open.
@@ -3532,6 +3695,7 @@ public class MainActivity extends Activity {
                 ? View.VISIBLE : View.GONE);
         TextView platformHint = tipText("");
         Spinner quotaDisplaySpinner = quotaDisplaySpinner(e.quotaDisplay);
+        Spinner autoApproveSp = autoApproveSpinner(e.autoApprove);
         // Live quota visibility from the form itself: a clearly non-AI
         // home/name (Outlook, Gmail…) hides quota even if the tag still
         // says Muse (create-sheet default), matching showQuota().
@@ -3833,6 +3997,7 @@ public class MainActivity extends Activity {
                 label(en() ? "Platform tag" : "平台标签"), platformInput,
                 label(en() ? "Account home URL" : "账号首页 URL"), homeInput, pinnedBox,
                 label(en() ? "Show quota" : "显示额度"), quotaDisplaySpinner,
+                label(en() ? "Muse auto-allow" : "Muse 自动审批（自动点允许）"), autoApproveSp,
                 quotaSection,
                 label(en() ? "—— Environment ——" : "—— 环境信息 ——"),
                 label(en() ? "Region preset" : "地区预设"), styledSpinner(regionSpinner),
@@ -3991,6 +4156,7 @@ public class MainActivity extends Activity {
             e.homeUrl = homeInput.getText().toString().trim();
             e.pinned = pinnedBox.isChecked();
             e.quotaDisplay = quotaDisplayValue(quotaDisplaySpinner);
+            e.autoApprove = autoApproveValue(autoApproveSp);
             if (qRem != e.quotaRemaining || qUsed != e.quotaUsed
                     || qTotal != e.quotaTotal) {
                 e.quotaUpdatedAt = System.currentTimeMillis();
@@ -5974,7 +6140,8 @@ public class MainActivity extends Activity {
                 .addBadge("layers", t("menu_keepalive"), t("menu_keepalive_sub"),
                         tf("n_accounts", pool.capacity()), () -> showKeepAliveSettings())
                 .addBadge("alert", t("menu_approval"), t("menu_approval_sub"),
-                        t(store.approvalDetectEnabled ? "enabled" : "disabled"),
+                        store.approvalAutoClick ? t("auto_approve_badge")
+                                : t(store.approvalDetectEnabled ? "enabled" : "disabled"),
                         () -> showApprovalSettings())
                 .add("settings", t("menu_storage"), t("menu_storage_sub"),
                         () -> showStorage())
@@ -6136,7 +6303,7 @@ public class MainActivity extends Activity {
             if (pi.versionName != null) return pi.versionName;
         } catch (Exception ignored) {
         }
-        return "0.5.4.2";
+        return "0.5.5";
     }
 
     private boolean autoUpdateCheckEnabled() {
@@ -7725,24 +7892,80 @@ public class MainActivity extends Activity {
     }
 
 
-    // ------------------------------------------------------------ approval reminder
+    // ------------------------------------------------------------ approval & auto-allow
     /**
-     * Poll pooled (running) accounts for suspected approval cards.
-     * Detection + reminder ONLY: this never clicks or simulates clicks on
-     * Allow/Approve — the user jumps to the account and taps it manually.
-     * Paused different-egress backgrounds are not polled (their pages are
-     * frozen anyway); they are checked when brought to the foreground.
+     * Poll pooled (running) accounts for approval cards.
+     * When Muse auto-approval is active for an account, dispatches a trusted
+     * tap (MotionEvent when laid out, JS click fallback for pooled views)
+     * inside muse.ai approval cards and logs the action. Otherwise runs the
+     * read-only detection + alert reminder.
      */
     private void pollApprovalCards() {
-        if (!store.approvalDetectEnabled || current == null) return;
-        String script = AccountLogic.approvalDetectScript(store.approvalKeywords);
+        if (current == null || store == null) return;
+        String detectScript = AccountLogic.approvalDetectScript(store.approvalKeywords);
+        String autoScript = AccountLogic.museAutoApproveScript(
+                store.approvalKeywords, true);
         for (Map.Entry<String, WebView> en
                 : new ArrayList<>(poolViews.entrySet())) {
             Env e = store.byUuid(en.getKey());
-            if (e == null) continue;
+            WebView wv = en.getValue();
+            if (e == null || wv == null) continue;
             if (!AccountLogic.canRunInBackground(e, current)) continue;
             if (!Boolean.TRUE.equals(pageFinished.get(e.uuid))) continue;
-            en.getValue().evaluateJavascript(script, value -> {
+            boolean auto = AccountLogic.effectiveAutoApprove(
+                    e, store.approvalAutoClick);
+            if (!auto && !store.approvalDetectEnabled) continue;
+            if (auto) {
+                wv.evaluateJavascript(autoScript, value -> {
+                    String raw = decodeJsString(value);
+                    if (raw == null || raw.isEmpty()) return;
+                    try {
+                        org.json.JSONObject res = new org.json.JSONObject(raw);
+                        if (!"click".equals(res.optString("action"))) return;
+                        String label = res.optString("label", "Allow");
+                        String tsToken = res.optString("ts", "");
+                        String cdKey = e.uuid + "|" + label;
+                        long now = System.currentTimeMillis();
+                        Long prev = autoApproveCooldown.get(cdKey);
+                        if (prev != null && now - prev < 2500L) return;
+                        autoApproveCooldown.put(cdKey, now);
+                        double cx = res.optDouble("cx", -1);
+                        double cy = res.optDouble("cy", -1);
+                        double vw = res.optDouble("vw", 0);
+                        double vh = res.optDouble("vh", 0);
+                        boolean tapped = dispatchWebViewTrustedTap(
+                                wv, cx, cy, vw, vh);
+                        if (!tapped) {
+                            wv.evaluateJavascript(
+                                    AccountLogic.museAutoApproveFallbackClickScript(tsToken),
+                                    null);
+                        }
+                        Integer oldCnt = autoApprovedCounts.get(e.uuid);
+                        autoApprovedCounts.put(e.uuid, (oldCnt == null ? 0 : oldCnt) + 1);
+                        String timeStr = new java.text.SimpleDateFormat(
+                                "HH:mm:ss", java.util.Locale.ROOT)
+                                .format(new java.util.Date(now));
+                        autoApproveLogs.add(0, timeStr + " · " + e.name
+                                + " [" + label + "] · "
+                                + res.optString("host", "muse.ai"));
+                        while (autoApproveLogs.size() > 30) {
+                            autoApproveLogs.remove(autoApproveLogs.size() - 1);
+                        }
+                        if (e.approvalPendingAt > 0) {
+                            e.approvalPendingAt = 0;
+                            e.approvalPendingText = "";
+                            store.save();
+                        }
+                        refreshApprovalBanner();
+                        if (homeVisible) refreshHome();
+                        toast(en() ? "⚡ Auto-allowed \u201c" + e.name + "\u201d (" + label + ")"
+                                : "⚡ 已自动允许「" + e.name + "」（" + label + "）");
+                    } catch (Exception ignored) {
+                    }
+                });
+                continue;
+            }
+            wv.evaluateJavascript(detectScript, value -> {
                 String r = decodeJsString(value);
                 boolean found = r.startsWith("approval:");
                 if (found && e.approvalPendingAt == 0) {
@@ -7765,6 +7988,30 @@ public class MainActivity extends Activity {
                 }
                 refreshApprovalBanner();
             });
+        }
+    }
+
+    /** Synthesize a trusted touch tap at viewport CSS coordinates if laid out. */
+    private boolean dispatchWebViewTrustedTap(WebView wv, double cx, double cy,
+                                              double vw, double vh) {
+        if (wv == null || vw <= 0 || vh <= 0 || cx < 0 || cy < 0) return false;
+        int w = wv.getWidth();
+        int h = wv.getHeight();
+        if (w <= 0 || h <= 0 || wv.getVisibility() != View.VISIBLE) return false;
+        float x = (float) (cx / vw * w);
+        float y = (float) (cy / vh * h);
+        long downTime = android.os.SystemClock.uptimeMillis();
+        MotionEvent down = MotionEvent.obtain(
+                downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
+        MotionEvent up = MotionEvent.obtain(
+                downTime, downTime + 35, MotionEvent.ACTION_UP, x, y, 0);
+        try {
+            boolean dOk = wv.dispatchTouchEvent(down);
+            boolean uOk = wv.dispatchTouchEvent(up);
+            return dOk || uOk;
+        } finally {
+            down.recycle();
+            up.recycle();
         }
     }
 
@@ -7796,33 +8043,49 @@ public class MainActivity extends Activity {
     }
 
     private void showApprovalSettings() {
+        CheckBox autoBox = styledCheck(new CheckBox(this));
+        autoBox.setText(en()
+                ? "⚡ Muse auto-allow (automatically tap Allow)"
+                : "⚡ Muse 全自动审批（自动点允许）");
+        autoBox.setChecked(store.approvalAutoClick);
         CheckBox enableBox = styledCheck(new CheckBox(this));
-        enableBox.setText(en() ? "Enable approval-card detection & alerts"
-                : "启用审批卡检测与提醒");
+        enableBox.setText(en() ? "Enable approval-card detection & alerts when manual"
+                : "未开启自动审批时检测并标红提醒");
         enableBox.setChecked(store.approvalDetectEnabled);
         EditText keywords = textField(en() ? "Button keywords (comma-separated)"
                         : "按钮关键词（逗号分隔）",
                 store.approvalKeywords);
         TextView tip = tipText(en()
-                ? "When a suspected approval card appears, the account card is "
-                        + "marked and an alert button jumps you to that account "
-                        + "to tap Allow/Approve yourself.\nThis app never clicks "
-                        + "or bypasses approvals — they are a safety confirmation "
-                        + "and must be done by you. Adjust keywords or turn off "
-                        + "if false positives are frequent."
-                : "检测到疑似审批卡时：账号卡片标🔴待审批、顶部出现提醒按钮，"
-                        + "点它跳到该账号页面，由你手动点允许/批准。\n"
-                        + "本应用不会自动点击或绕过审批——审批是安全确认，必须本人操作。"
-                        + "误报多时可改关键词或关闭检测。");
-        LinearLayout layout = vertical(tip, enableBox,
-                label(en() ? "Keywords" : "关键词"), keywords);
+                ? "When Muse auto-allow is ON, Allow/Approve buttons on muse.ai "
+                        + "approval cards are tapped automatically (~1.8s poll). "
+                        + "Notification/mic/cookie prompts are excluded, and you "
+                        + "can override per account. Note: background accounts "
+                        + "with a different proxy stay paused until opened."
+                : "开启「Muse 全自动审批」后，muse.ai 出现审批卡时自动点击允许（约 1.8 秒探测），"
+                        + "无需手动确认；已排除通知/定位/麦克风等权限弹窗，也可在账号编辑页单独开关。\n"
+                        + "注：不同代理出口的后台账号会暂停以防串代理，切到前台后自动处理。");
+        LinearLayout layout = vertical(tip, autoBox, enableBox,
+                label(en() ? "Keywords" : "关键词"), keywords,
+                label(en() ? "Recent auto-approvals (" + autoApproveLogs.size() + ")"
+                        : "最近自动审批记录（" + autoApproveLogs.size() + "）"));
+        if (autoApproveLogs.isEmpty()) {
+            layout.addView(tipText(en() ? "No auto-approvals yet" : "暂无自动审批记录"));
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (String line : autoApproveLogs) sb.append(line).append('\n');
+            TextView logTv = text(sb.toString().trim(), 12, cText(), false);
+            logTv.setPadding(dp(12), dp(10), dp(12), dp(10));
+            logTv.setBackground(rounded(cTile(), cBorder(), 14));
+            layout.addView(logTv);
+        }
         showFormSheet(t("approval_settings"), null, layout, false,
                 t("save"), cAccent(), () -> {
+                    store.approvalAutoClick = autoBox.isChecked();
                     store.approvalDetectEnabled = enableBox.isChecked();
                     String kw = keywords.getText().toString().trim();
                     store.approvalKeywords = kw.isEmpty()
                             ? AccountLogic.DEFAULT_APPROVAL_KEYWORDS : kw;
-                    if (!store.approvalDetectEnabled) {
+                    if (!store.approvalDetectEnabled && !store.approvalAutoClick) {
                         for (Env e : store.envs) {
                             e.approvalPendingAt = 0;
                             e.approvalPendingText = "";
@@ -7830,9 +8093,19 @@ public class MainActivity extends Activity {
                     }
                     store.save();
                     refreshApprovalBanner();
+                    if (homeVisible) refreshHome();
+                    else refreshAutoApprovePill();
                     toast(t("approval_saved"));
                     return true;
-                }, null, null, t("cancel"));
+                },
+                autoApproveLogs.isEmpty() ? null : (en() ? "Clear log" : "清空记录"),
+                autoApproveLogs.isEmpty() ? null : () -> {
+                    autoApproveLogs.clear();
+                    autoApprovedCounts.clear();
+                    if (homeVisible) refreshHome();
+                    toast(en() ? "Cleared" : "已清空记录");
+                    return true;
+                }, t("cancel"));
     }
 
     // ------------------------------------------------------------ appearance page

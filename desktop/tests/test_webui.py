@@ -163,8 +163,78 @@ class WebUITest(unittest.TestCase):
         # 检查更新 + GitHub 入口：更新说明抽屉、下载/项目页面/稍后、静默红点
         for key in ("checkUpdate", "showUpdate", "silentUpdateCheck",
                     "markUpdateDot", "下载更新", "去项目页面", "稍后",
-                    "github.com/HuaienYao/Persona", "update_check"):
+                    "github.com/HuaienYao/Persona", "update_check",
+                    "openApprovalSettings", "updateAccountGrid",
+                    "toggle_auto_approve", "Muse 自动审批"):
             self.assertIn(key, webui.HTML)
+
+    def test_auto_approve_settings_toggle_and_poll(self):
+        muse = self.ui.act_create({"name": "Muse-01", "platform": "Muse"})
+        gem = self.ui.act_create({"name": "Gem-01", "platform": "Gemini"})
+        st = self.ui.state()
+        self.assertFalse(st["approval"]["auto_enabled"])
+        self.assertFalse(st["profiles"][0]["effective_auto_approve"])
+
+        # 全局开启后，Muse 自动生效，Gemini 不自动生效
+        self.ui.act_toggle_auto_approve({})
+        st = self.ui.state()
+        self.assertTrue(st["approval"]["auto_enabled"])
+        by_id = {p["id"]: p for p in st["profiles"]}
+        self.assertTrue(by_id[muse["id"]]["effective_auto_approve"])
+        self.assertFalse(by_id[gem["id"]]["effective_auto_approve"])
+
+        # 单账号覆盖：Muse 显式关、自定义/Gemini 显式开
+        self.ui.act_toggle_auto_approve({"id": muse["id"], "mode": "off"})
+        self.ui.act_toggle_auto_approve({"id": gem["id"], "mode": "on"})
+        by_id = {p["id"]: p for p in self.ui.state()["profiles"]}
+        self.assertFalse(by_id[muse["id"]]["effective_auto_approve"])
+        self.assertTrue(by_id[gem["id"]]["effective_auto_approve"])
+
+        # 恢复 Muse 跟随全局并模拟一次 CDP 轮询自动点击允许
+        self.ui.act_toggle_auto_approve({"id": muse["id"], "mode": ""})
+        self.ui.running[muse["id"]] = 19222
+        clicked_coords = []
+
+        class FakeClient:
+            def __init__(self, ws_url):
+                self.ws_url = ws_url
+
+            def evaluate(self, expr, timeout=5):
+                return {"action": "click", "label": "Allow",
+                        "x": 320, "y": 480, "host": "muse.ai"}
+
+            def close(self):
+                pass
+
+        orig_alive = webui.cdp.is_alive
+        orig_targets = webui.cdp.page_targets
+        orig_client = webui.cdp.CDPClient
+        orig_click = webui.cdp.dispatch_trusted_click
+        webui.cdp.is_alive = lambda port: True
+        webui.cdp.page_targets = lambda port: [
+            {"id": "T1", "webSocketDebuggerUrl": "ws://127.0.0.1/T1"}]
+        webui.cdp.CDPClient = FakeClient
+        webui.cdp.dispatch_trusted_click = lambda c, x, y, timeout=5: (
+            clicked_coords.append((x, y)) or True)
+        try:
+            self.ui._poll_approval_once()
+        finally:
+            webui.cdp.is_alive = orig_alive
+            webui.cdp.page_targets = orig_targets
+            webui.cdp.CDPClient = orig_client
+            webui.cdp.dispatch_trusted_click = orig_click
+
+        self.assertEqual(clicked_coords, [(320, 480)])
+        st = self.ui.state()
+        self.assertEqual(st["approval"]["total_auto_approved"], 1)
+        self.assertEqual(st["approval"]["history"][0]["label"], "Allow")
+        self.assertEqual(st["approval"]["history"][0]["name"], "Muse-01")
+        # 清空记录
+        self.ui.act_approval_settings({"clear_history": True,
+                                       "keywords": "允许,Allow"})
+        st = self.ui.state()
+        self.assertEqual(st["approval"]["total_auto_approved"], 0)
+        self.assertEqual(st["approval"]["keywords"], "允许,Allow")
 
 
 if __name__ == "__main__":

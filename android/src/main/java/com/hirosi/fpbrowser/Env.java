@@ -75,9 +75,10 @@ public class Env {
     public double quotaThreshold = -1; // low-quota warning threshold
     public String quotaApiPath = "";  // learned usage API path (sniffed, no query)
     public String quotaDisplay = "";  // ""=auto, "show"/"hide"=manual override
-    /** Approval-card detection (reminder only, NEVER auto-clicked). */
+    /** Approval-card detection (reminder by default; auto-clicks when enabled). */
     public long approvalPendingAt = 0; // when a suspected approval card appeared
     public String approvalPendingText = "";
+    public String autoApprove = "";   // ""=follow global, "on"/"off"=override
     public final List<String[]> bookmarks = new ArrayList<>(); // [title, url]
     public final LinkedHashSet<String> visitedDomains = new LinkedHashSet<>();
 
@@ -515,6 +516,7 @@ public class Env {
         acc.put("quotaApiPath", quotaApiPath);
         acc.put("quotaDisplay", quotaDisplay);
         acc.put("approvalPendingAt", approvalPendingAt);
+        acc.put("autoApprove", AccountLogic.normalizeAutoApprove(autoApprove));
         o.put("account", acc);
         JSONArray bm = new JSONArray();
         for (String[] b : bookmarks) {
@@ -602,6 +604,8 @@ public class Env {
             e.quotaApiPath = acc.optString("quotaApiPath", "");
             e.quotaDisplay = acc.optString("quotaDisplay", "");
             e.approvalPendingAt = acc.optLong("approvalPendingAt", 0);
+            e.autoApprove = AccountLogic.normalizeAutoApprove(
+                    acc.optString("autoApprove", ""));
         }
         JSONArray bm = o.optJSONArray("bookmarks");
         if (bm != null) {

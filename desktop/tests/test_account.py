@@ -32,7 +32,7 @@ class AccountSyncTest(unittest.TestCase):
             quota_url="https://example.com/quota",
             quota_selector=".quota", quota_regex=r"(\d+)%",
             quota_threshold=10, quota_api_path="/api/usage", quota_display="hide",
-            approval_pending_at=1735689600000)
+            approval_pending_at=1735689600000, auto_approve="on")
         env = syncformat.profile_to_sync_env(p)
         self.assertEqual(env["account"], {
             "platformTag": "Gemini", "group": "",
@@ -46,7 +46,8 @@ class AccountSyncTest(unittest.TestCase):
             "quotaSelector": ".quota", "quotaRegex": r"(\d+)%",
             "quotaThreshold": 10, "quotaApiPath": "/api/usage",
             "quotaDisplay": "hide",
-            "approvalPendingAt": 1735689600000})
+            "approvalPendingAt": 1735689600000,
+            "autoApprove": "on"})
         back = syncformat.sync_env_to_profile(env)
         for key in ("platform_tag", "home_url", "pinned", "last_active_at",
                     "quota_remaining", "quota_used", "quota_total",
@@ -54,7 +55,7 @@ class AccountSyncTest(unittest.TestCase):
                     "quota_updated_at", "quota_fetch_failed_at", "quota_url",
                     "quota_selector",
                     "quota_regex", "quota_threshold", "quota_api_path", "quota_display",
-                    "approval_pending_at"):
+                    "approval_pending_at", "auto_approve"):
             self.assertEqual(back[key], p[key], key)
 
     def test_old_env_without_account_gets_defaults(self):
@@ -72,6 +73,7 @@ class AccountSyncTest(unittest.TestCase):
         self.assertEqual(back["quota_threshold"], -1)
         self.assertEqual(back["quota_reset_at"], 0)
         self.assertEqual(back["approval_pending_at"], 0)
+        self.assertEqual(back["auto_approve"], "")
 
     def test_old_profile_without_account_fields_exports_defaults(self):
         env = syncformat.profile_to_sync_env(make_profile())

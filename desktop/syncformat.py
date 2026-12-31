@@ -132,9 +132,10 @@ ACCOUNT_FIELDS = [
     ("quota_threshold", "quotaThreshold", -1),
     ("quota_api_path", "quotaApiPath", ""),
     ("quota_display", "quotaDisplay", ""),  # ""=auto, show/hide=手动
-    # 待审批标记（毫秒，0=无）：只做检测提醒，审批必须用户手动点，
-    # 本应用不自动点击/模拟点击任何审批卡。
+    # 待审批标记（毫秒，0=无）：默认提醒，开启自动审批后会自动处理。
     ("approval_pending_at", "approvalPendingAt", 0),
+    # 每账号自动审批策略：""=跟随全局, "on"=开启, "off"=关闭
+    ("auto_approve", "autoApprove", ""),
 ]
 _ACCOUNT_NUMBER_KEYS = {"quotaRemaining", "quotaUsed", "quotaTotal",
                         "quotaThreshold"}
@@ -165,6 +166,9 @@ def _account_value(sync_key, value, default):
     if sync_key == "pinned":
         return bool(value)
     text = "" if value is None else str(value)
+    if sync_key == "autoApprove":
+        mode = text.strip().lower()
+        return mode if mode in ("on", "off") else ""
     # quotaUnit falls back to "%" when empty/missing.
     return text or default
 

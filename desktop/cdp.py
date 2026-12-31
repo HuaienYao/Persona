@@ -504,6 +504,129 @@ APPROVAL_DETECT_JS = r"""
 })()
 """.strip()
 
+DEFAULT_APPROVAL_KEYWORDS = "允许,批准,Allow,Approve"
+
+
+def parse_approval_keywords(keywords=None):
+    """解析逗号/分号分隔的审批按钮关键词，空时回退默认值。"""
+    raw = DEFAULT_APPROVAL_KEYWORDS if keywords is None else str(keywords)
+    out = [x.strip() for x in re.split(r"[,，;；]+", raw) if x.strip()]
+    return out or ["允许", "批准", "Allow", "Approve"]
+
+
+# Muse 自动审批脚本模板：
+# - 仅在 muse.ai（或显式放开域名测试时）定位审批卡上的允许/批准按钮；
+# - 排除通知/定位/麦克风/摄像头/剪贴板/Cookie 等系统或无关提示；
+# - 必须满足审批上下文或同容器内存在拒绝/取消配对按钮，防止误点；
+# - 打 3 秒冷却标记后返回视口坐标，供 CDP Input.dispatchMouseEvent 真实点击。
+MUSE_AUTO_APPROVE_JS_TEMPLATE = r"""
+(() => {
+  const KEYWORDS = __KEYWORDS_JSON__;
+  const MUSE_ONLY = __MUSE_ONLY__;
+  const host = (location.hostname || '').toLowerCase();
+  if (MUSE_ONLY && !(host === 'muse.ai' || host.endsWith('.muse.ai'))) {
+    return {action: 'skip_domain', host};
+  }
+  const EXCLUDE = ['通知', 'notification', 'cookie', '位置', 'location',
+    '麦克风', 'microphone', '摄像头', 'camera', '剪贴板', 'clipboard'];
+  const CTX_WORDS = ['审批', '批准', '允许', '权限', '请求', '授权', '确认',
+    '工具', '命令', '执行', 'approve', 'approval', 'permission', 'allow',
+    'request', 'consent', 'tool', 'command', 'execute', 'run'];
+  const REJECT_WORDS = ['拒绝', '不允许', '取消', '否认', '驳回',
+    'deny', 'decline', 'reject', 'cancel', 'disallow', 'block'];
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (!r || r.width < 20 || r.height < 14) return false;
+    const s = window.getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden'
+      && s.opacity !== '0' && s.pointerEvents !== 'none';
+  };
+  const disabled = (el) => !!el.disabled
+    || (el.getAttribute && el.getAttribute('aria-disabled') === 'true');
+  const textOf = (el) => ((el.innerText || el.textContent || el.value
+    || el.getAttribute('aria-label') || '') + '').trim().replace(/\s+/g, ' ');
+  const now = Date.now();
+  const els = document.querySelectorAll(
+    'button, [role="button"], input[type="button"], input[type="submit"]');
+  for (const el of els) {
+    if (!visible(el) || disabled(el)) continue;
+    const ts = Number(el.dataset && el.dataset.personaApprTs || 0);
+    if (ts && now - ts < 3000) continue;
+    const t = textOf(el);
+    if (!t || t.length > 24) continue;
+    const low = t.toLowerCase();
+    if (EXCLUDE.some((x) => low.includes(x))) continue;
+    const exact = KEYWORDS.some((k) => low === k.toLowerCase());
+    const prefix = !exact && t.length <= 24
+      && KEYWORDS.some((k) => low.startsWith(k.toLowerCase()));
+    if (!exact && !prefix) continue;
+    let node = el, ctx = '', hasReject = false;
+    for (let d = 0; d < 6 && node; d++) {
+      node = node.parentElement;
+      if (!node) break;
+      const nt = (node.innerText || '').trim();
+      if (nt && nt.length > ctx.length) ctx = nt;
+      const sibs = node.querySelectorAll(
+        'button, [role="button"], input[type="button"], input[type="submit"]');
+      if (sibs.length >= 2 && sibs.length <= 8) {
+        for (const s of sibs) {
+          if (s === el || !visible(s)) continue;
+          const st = textOf(s).toLowerCase();
+          if (REJECT_WORDS.some((w) => st === w || st.startsWith(w))) {
+            hasReject = true;
+            break;
+          }
+        }
+      }
+      if (hasReject && ctx.length > 16) break;
+    }
+    const ctxLow = ctx.toLowerCase();
+    const hasCtx = CTX_WORDS.some((w) => ctxLow.includes(w));
+    if (!hasReject && !hasCtx) continue;
+    if (!exact && !hasCtx && !hasReject) continue;
+    try { el.scrollIntoView({block: 'center', inline: 'center'}); } catch (e) {}
+    const r = el.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) continue;
+    if (el.dataset) el.dataset.personaApprTs = String(now);
+    return {
+      action: 'click',
+      label: t,
+      x: Math.round(r.left + r.width / 2),
+      y: Math.round(r.top + r.height / 2),
+      host,
+      has_reject: hasReject,
+    };
+  }
+  return {action: 'none', host};
+})()
+""".strip()
+
+
+def muse_auto_approve_js(keywords=None, muse_only=True):
+    """生成 Muse 自动审批探测并准备坐标点击的 JS 脚本。"""
+    kws = json.dumps(parse_approval_keywords(keywords), ensure_ascii=False)
+    return (MUSE_AUTO_APPROVE_JS_TEMPLATE
+            .replace("__KEYWORDS_JSON__", kws, 1)
+            .replace("__MUSE_ONLY__", "true" if muse_only else "false", 1))
+
+
+def dispatch_trusted_click(client, x, y, timeout=5):
+    """通过 CDP Input.dispatchMouseEvent 发送真实左键点击（isTrusted=true）。"""
+    px = int(round(float(x)))
+    py = int(round(float(y)))
+    client.call("Input.dispatchMouseEvent", {
+        "type": "mouseMoved", "x": px, "y": py,
+    }, timeout=timeout)
+    client.call("Input.dispatchMouseEvent", {
+        "type": "mousePressed", "x": px, "y": py,
+        "button": "left", "clickCount": 1,
+    }, timeout=timeout)
+    client.call("Input.dispatchMouseEvent", {
+        "type": "mouseReleased", "x": px, "y": py,
+        "button": "left", "clickCount": 1,
+    }, timeout=timeout)
+    return True
+
 # 广播填充模板：__TEXT_JSON__ 处由 broadcast_fill_js 安全嵌入 JSON 字符串。
 # 只把文本填进可见的最大输入框（textarea / input / contenteditable /
 # ProseMirror），填充后停住等用户自己处理。

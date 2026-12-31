@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-千面 Persona（电脑版 v0.5.4.3，Qianmian）
+千面 Persona（电脑版 v0.5.5，Qianmian）
 
 用你电脑上已安装的 Chrome / Edge / Brave / Chromium，
 为每个账号创建一个相互隔离的浏览器环境：
@@ -39,7 +39,7 @@ import nodeparse  # noqa: E402
 import proxypool  # noqa: E402
 import singboxcore  # noqa: E402
 import syncformat  # noqa: E402
-APP_VERSION = "0.5.4.3"
+APP_VERSION = "0.5.5"
 DEFAULT_CHROME_MAJOR = 156
 
 
@@ -772,6 +772,28 @@ def normalize_quota_display(value):
     return mode if mode in ("show", "hide") else ""
 
 
+def normalize_auto_approve(value):
+    mode = (value or "").strip().lower()
+    return mode if mode in ("on", "off") else ""
+
+
+def is_muse_profile(profile):
+    """是否为 Muse 账号（按标签或主场/起始网址识别，排除明显非 AI）。"""
+    if not profile or is_clearly_non_ai_account(profile):
+        return False
+    tag = (profile.get("platform_tag") or "").strip().lower()
+    if tag == "muse":
+        return True
+    if tag:
+        return False
+    for key in ("home_url", "start_url", "quota_url"):
+        url = (profile.get(key) or "").strip().lower()
+        if url.startswith(("https://muse.ai/", "https://muse.ai",
+                           "https://www.muse.ai/")):
+            return True
+    return False
+
+
 def show_quota(profile):
     """额度只对 AI 平台（Muse / Gemini / ChatGPT 预设）显示。
 
@@ -1199,7 +1221,7 @@ class Store:
                proxy_text="", start_url="", chrome_major=None,
                notes="", browser_path=None, platform_tag=DEFAULT_PLATFORM,
                home_url=None, pinned=False, timezone="", language="", group="",
-               quota_display=""):
+               quota_display="", auto_approve=""):
         # 创建时定型环境要素：地区预设成套，时区/语言可单独覆盖，
         # 校验不过直接报错、不创建（首次打开前就生效）
         timezone = (timezone or "").strip()
@@ -1240,6 +1262,7 @@ class Store:
             "pinned": bool(pinned),
             "group": (group or "").strip(),
             "quota_display": normalize_quota_display(quota_display),
+            "auto_approve": normalize_auto_approve(auto_approve),
             "fingerprint": make_fingerprint(
                 os_kind, region_id,
                 chrome_major or DEFAULT_CHROME_MAJOR,

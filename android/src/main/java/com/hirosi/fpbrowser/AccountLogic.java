@@ -1357,4 +1357,108 @@ public final class AccountLogic {
                 + "return '';"
                 + "}catch(e){return '';}})()";
     }
+
+    // ---------------------------------------------------------- Muse auto-approval
+    /** Normalize per-account auto-approve override: "on", "off", or "". */
+    public static String normalizeAutoApprove(String mode) {
+        if (mode == null) return "";
+        String m = mode.trim().toLowerCase(Locale.ROOT);
+        return ("on".equals(m) || "off".equals(m)) ? m : "";
+    }
+
+    /** Whether auto-clicking Allow is active for {@code env} right now. */
+    public static boolean effectiveAutoApprove(Env e, boolean globalAutoClick) {
+        if (e == null) return false;
+        String mode = normalizeAutoApprove(e.autoApprove);
+        if ("off".equals(mode)) return false;
+        if ("on".equals(mode)) return true;
+        return globalAutoClick && isMuseAccount(e);
+    }
+
+    /**
+     * Muse auto-approval script (opt-in by user). Locates an Allow/Approve
+     * button inside an approval card on muse.ai (unless {@code museOnly} is
+     * false for testing), excludes notification/permission prompts, enforces
+     * approval context or paired reject button + 3s cooldown, marks the button
+     * with {@code data-persona-appr-ts}, and returns JSON
+     * {@code {action:"click",label,cx,cy,vw,vh,host,ts}} so the Android host
+     * can dispatch a trusted MotionEvent touch (with JS click fallback).
+     */
+    public static String museAutoApproveScript(String keywordsCsv, boolean museOnly) {
+        List<String> kws = parseKeywords(keywordsCsv);
+        if (kws.isEmpty()) kws = parseKeywords(DEFAULT_APPROVAL_KEYWORDS);
+        StringBuilder kw = new StringBuilder("[");
+        for (int i = 0; i < kws.size(); i++) {
+            if (i > 0) kw.append(',');
+            kw.append(jsString(kws.get(i)));
+        }
+        kw.append(']');
+        return "(function(){try{"
+                + "var host=(location.hostname||'').toLowerCase();"
+                + "var museOnly=" + (museOnly ? "true" : "false") + ";"
+                + "if(museOnly&&!(host==='muse.ai'||host.endsWith('.muse.ai')))"
+                + "return JSON.stringify({action:'skip_domain',host:host});"
+                + "var kws=" + kw + ";"
+                + "var excl=['通知','notification','cookie','位置','location',"
+                + "'麦克风','microphone','摄像头','camera','剪贴板','clipboard'];"
+                + "var ctxWords=['审批','批准','允许','权限','请求','授权','确认',"
+                + "'工具','命令','执行','approve','approval','permission','allow',"
+                + "'request','consent','tool','command','execute','run'];"
+                + "var rejWords=['拒绝','不允许','取消','否认','驳回',"
+                + "'deny','decline','reject','cancel','disallow','block'];"
+                + "function vis(el){var r=el.getBoundingClientRect();"
+                + "if(!r||r.width<20||r.height<14)return false;"
+                + "var st=getComputedStyle(el);"
+                + "return st.display!=='none'&&st.visibility!=='hidden'"
+                + "&&st.opacity!=='0'&&st.pointerEvents!=='none';}"
+                + "function dis(el){return !!el.disabled||(el.getAttribute&&el.getAttribute('aria-disabled')==='true');}"
+                + "function txt(el){return ((el.innerText||el.textContent||el.value||el.getAttribute('aria-label')||'')+'').trim().replace(/\\s+/g,' ');}"
+                + "var now=Date.now();"
+                + "var els=document.querySelectorAll('button,[role=button],input[type=button],input[type=submit]');"
+                + "for(var i=0;i<els.length;i++){var el=els[i];"
+                + "if(!vis(el)||dis(el))continue;"
+                + "var ts=Number((el.dataset&&el.dataset.personaApprTs)||0);"
+                + "if(ts&&now-ts<3000)continue;"
+                + "var t=txt(el);if(!t||t.length>24)continue;"
+                + "var low=t.toLowerCase();"
+                + "var bad=false;for(var x=0;x<excl.length;x++){if(low.indexOf(excl[x])>=0){bad=true;break;}}"
+                + "if(bad)continue;"
+                + "var exact=false,prefix=false;"
+                + "for(var j=0;j<kws.length;j++){var kl=kws[j].toLowerCase();"
+                + "if(low===kl){exact=true;break;}"
+                + "if(low.indexOf(kl)===0)prefix=true;}"
+                + "if(!exact&&!prefix)continue;"
+                + "var node=el,ctx='',hasRej=false;"
+                + "for(var d=0;d<6&&node;d++){node=node.parentElement;if(!node)break;"
+                + "var nt=(node.innerText||'').trim();if(nt&&nt.length>ctx.length)ctx=nt;"
+                + "var sibs=node.querySelectorAll('button,[role=button],input[type=button],input[type=submit]');"
+                + "if(sibs.length>=2&&sibs.length<=8){"
+                + "for(var s=0;s<sibs.length;s++){if(sibs[s]===el||!vis(sibs[s]))continue;"
+                + "var stxt=txt(sibs[s]).toLowerCase();"
+                + "for(var rw=0;rw<rejWords.length;rw++){"
+                + "if(stxt===rejWords[rw]||stxt.indexOf(rejWords[rw])===0){hasRej=true;break;}}"
+                + "if(hasRej)break;}}"
+                + "if(hasRej&&ctx.length>16)break;}"
+                + "var ctxLow=ctx.toLowerCase(),hasCtx=false;"
+                + "for(var c=0;c<ctxWords.length;c++){if(ctxLow.indexOf(ctxWords[c])>=0){hasCtx=true;break;}}"
+                + "if(!hasRej&&!hasCtx)continue;"
+                + "try{el.scrollIntoView({block:'center',inline:'center'});}catch(ex){}"
+                + "var r=el.getBoundingClientRect();"
+                + "if(!r||r.width<=0||r.height<=0)continue;"
+                + "if(el.dataset)el.dataset.personaApprTs=String(now);"
+                + "return JSON.stringify({action:'click',label:t,ts:String(now),"
+                + "cx:r.left+r.width/2,cy:r.top+r.height/2,"
+                + "vw:window.innerWidth||0,vh:window.innerHeight||0,host:host});}"
+                + "return JSON.stringify({action:'none',host:host});"
+                + "}catch(e){return JSON.stringify({action:'error'});}})()";
+    }
+
+    /** Fallback JS click for background/off-screen WebViews without layout bounds. */
+    public static String museAutoApproveFallbackClickScript(String tsToken) {
+        return "(function(){try{var els=document.querySelectorAll('[data-persona-appr-ts]');"
+                + "var tok=" + jsString(tsToken == null ? "" : tsToken) + ";"
+                + "for(var i=0;i<els.length;i++){"
+                + "if(!tok||els[i].dataset.personaApprTs===tok){els[i].click();return 'clicked';}}"
+                + "return 'missing';}catch(e){return 'err';}})()";
+    }
 }

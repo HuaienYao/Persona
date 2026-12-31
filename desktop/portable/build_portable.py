@@ -8,7 +8,7 @@ PY_FILES = ["app.py", "webui.py", "cdp.py", "ipquality.py", "appearance.py",
             "cloudsync.py", "aesgcm.py", "nodeparse.py", "proxypool.py",
             "singboxcore.py", "syncformat.py", "updatecheck.py", "poolhealth.py"]
 
-WIN_README = """# 千面 Persona 电脑版 · Windows 绿色免装版（v0.5.4.3）
+WIN_README = """# 千面 Persona 电脑版 · Windows 绿色免装版（v0.5.5）
 
 **用法**：完整解压到一个文件夹（不要只拷出 exe），双击 **千面.exe**。
 不用装 Python（包内带 Python 3.12 运行时，来源 astral-sh/python-build-standalone
@@ -33,7 +33,7 @@ WIN_README = """# 千面 Persona 电脑版 · Windows 绿色免装版（v0.5.4.3
   未实测）。
 """
 
-MAC_README = """# 千面 Persona 电脑版 · Mac 绿色免装版（v0.5.4.3）
+MAC_README = """# 千面 Persona 电脑版 · Mac 绿色免装版（v0.5.5）
 
 **用法**：完整解压，双击 **千面.app**。不用装 Python（包内带 Python 3.12
 运行时，来源 astral-sh/python-build-standalone 官方发布，构建时已校验
@@ -84,8 +84,8 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>千面</string>
   <key>CFBundleDisplayName</key><string>千面 Persona</string>
   <key>CFBundleIdentifier</key><string>com.qianmian.persona.desktop</string>
-  <key>CFBundleVersion</key><string>0.5.3</string>
-  <key>CFBundleShortVersionString</key><string>0.5.3</string>
+  <key>CFBundleVersion</key><string>0.5.5</string>
+  <key>CFBundleShortVersionString</key><string>0.5.5</string>
   <key>CFBundleExecutable</key><string>千面</string>
   <key>CFBundleIconFile</key><string>qianmian</string>
   <key>CFBundlePackageType</key><string>APPL</string>

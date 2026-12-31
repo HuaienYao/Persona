@@ -83,6 +83,19 @@ class WebUI:
         self.pool_health_enabled = bool(
             self.config.get("pool_health_enabled", True))
         self.pool_health_running = False
+        # 审批检测与 Muse 自动审批设置（v0.5.5，用户可随时开关）
+        self.approval_detect_enabled = bool(
+            self.config.get("approval_detect_enabled", True))
+        self.approval_auto_enabled = bool(
+            self.config.get("approval_auto_enabled", False))
+        default_kws = (cdp.DEFAULT_APPROVAL_KEYWORDS if cdp
+                       else "允许,批准,Allow,Approve")
+        self.approval_keywords = str(
+            self.config.get("approval_keywords") or default_kws)
+        self.approval_history = []
+        self.auto_approved_counts = {}
+        self.last_auto_approved = {}
+        self._last_click_cooldown = {}
         self.auto_pusher = cloudsync.ThrottledPusher(self._auto_push, 8.0)
         self.store.on_change = self._on_store_change
         self._stop = threading.Event()
@@ -91,6 +104,9 @@ class WebUI:
     def save_config(self):
         self.config["browser_path"] = self.browser_path
         self.config["pool_health_enabled"] = self.pool_health_enabled
+        self.config["approval_detect_enabled"] = self.approval_detect_enabled
+        self.config["approval_auto_enabled"] = self.approval_auto_enabled
+        self.config["approval_keywords"] = self.approval_keywords
         self.config["pool_health"] = {
             k: v for k, v in self.pool_health.items()
             if v.get("status") != poolhealth.CHECKING}
@@ -99,6 +115,15 @@ class WebUI:
 
     def browser(self):
         return self.browser_path.strip() or None
+
+    def effective_auto_approve(self, p):
+        """判断某账号当前是否启用自动点击允许。"""
+        mode = A.normalize_auto_approve(p.get("auto_approve"))
+        if mode == "off":
+            return False
+        if mode == "on":
+            return True
+        return bool(self.approval_auto_enabled) and A.is_muse_profile(p)
 
     # ------------------------------------------------------------ 视图
     def profile_view(self, p):
@@ -113,8 +138,13 @@ class WebUI:
         return {
             "id": p["id"], "uuid": p.get("uuid", ""), "name": p["name"],
             "platform": (p.get("platform_tag") or "").strip(),
+            "is_muse": A.is_muse_profile(p),
             "show_quota": A.show_quota(p),
             "quota_display": A.normalize_quota_display(p.get("quota_display")),
+            "auto_approve": A.normalize_auto_approve(p.get("auto_approve")),
+            "effective_auto_approve": self.effective_auto_approve(p),
+            "auto_approved_count": self.auto_approved_counts.get(p["id"], 0),
+            "last_auto_approved": self.last_auto_approved.get(p["id"]),
             "group": (p.get("group") or "").strip(),
             "note": p.get("notes") or "",
             "pinned": bool(p.get("pinned")),
@@ -177,6 +207,14 @@ class WebUI:
                 "pool_health_summary": poolhealth.summary(
                     self.store.proxy_pool.get("nodes", []),
                     self.pool_health),
+                "approval": {
+                    "detect_enabled": self.approval_detect_enabled,
+                    "auto_enabled": self.approval_auto_enabled,
+                    "keywords": self.approval_keywords,
+                    "history": list(self.approval_history),
+                    "total_auto_approved": sum(
+                        self.auto_approved_counts.values()),
+                },
                 "regions": A.REGIONS,
                 "devices": A.device_template_labels(),
                 "timezones": A.COMMON_TIMEZONES,
@@ -212,7 +250,8 @@ class WebUI:
                 pinned=bool(v.get("pinned")),
                 timezone=v.get("timezone", ""), language=v.get("language", ""),
                 group=v.get("group", ""), notes=v.get("note", ""),
-                quota_display=v.get("quota_display", ""))
+                quota_display=v.get("quota_display", ""),
+                auto_approve=v.get("auto_approve", ""))
             if v.get("device") not in (None, "", -1):
                 A.apply_device_template(p["fingerprint"], int(v["device"]))
                 self.store.save()
@@ -267,6 +306,9 @@ class WebUI:
             p["pinned"] = bool(v.get("pinned"))
             p["quota_display"] = A.normalize_quota_display(
                 v.get("quota_display"))
+            if "auto_approve" in v:
+                p["auto_approve"] = A.normalize_auto_approve(
+                    v.get("auto_approve"))
             p["group"] = (v.get("group") or "").strip()
             p["notes"] = v.get("note", "")
             p["proxy"], p["proxy_node"] = A.parse_proxy_or_node(
@@ -840,6 +882,60 @@ class WebUI:
         self.save_config()
         return {"settings": self.settings, "msg": "设置已保存"}
 
+    def act_approval_settings(self, v):
+        with self.lock:
+            if "detect_enabled" in v:
+                self.approval_detect_enabled = bool(v["detect_enabled"])
+            if "auto_enabled" in v:
+                self.approval_auto_enabled = bool(v["auto_enabled"])
+            if "keywords" in v:
+                kw = (v.get("keywords") or "").strip()
+                default_kws = (cdp.DEFAULT_APPROVAL_KEYWORDS if cdp
+                               else "允许,批准,Allow,Approve")
+                self.approval_keywords = kw or default_kws
+            if v.get("clear_history"):
+                self.approval_history.clear()
+                self.auto_approved_counts.clear()
+                self.last_auto_approved.clear()
+            if not self.approval_detect_enabled:
+                for p in self.store.profiles:
+                    if p.get("approval_pending_at"):
+                        p["approval_pending_at"] = 0
+                self.approval_ours.clear()
+                self.store.save()
+            self.save_config()
+            msg = ("审批设置已保存 · Muse 自动审批："
+                   + ("已开启" if self.approval_auto_enabled else "已关闭"))
+            return {"msg": msg}
+
+    def act_toggle_auto_approve(self, v):
+        with self.lock:
+            pid = v.get("id")
+            if pid:
+                p = self._get(pid)
+                if "mode" in v:
+                    mode = A.normalize_auto_approve(v.get("mode"))
+                else:
+                    mode = "off" if self.effective_auto_approve(p) else "on"
+                p["auto_approve"] = mode
+                p["updated_at"] = _now_ms()
+                self.store.save()
+                eff = self.effective_auto_approve(p)
+                return {
+                    "auto_approve": mode,
+                    "effective": eff,
+                    "msg": f"「{p['name']}」自动审批："
+                           + ("已开启（自动点允许）" if eff else "已关闭（仅提醒）"),
+                }
+            self.approval_auto_enabled = not self.approval_auto_enabled
+            self.save_config()
+            return {
+                "auto_enabled": self.approval_auto_enabled,
+                "msg": ("Muse 全自动审批已开启：检测到审批卡将自动点击允许"
+                        if self.approval_auto_enabled
+                        else "Muse 全自动审批已关闭：改为只提醒不自动点"),
+            }
+
     def act_update_check(self, v):
         # Direct fetch of the official repo's latest release; never
         # through an account proxy. Failure raises -> UI shows it.
@@ -868,39 +964,97 @@ class WebUI:
         return {"msg": "已打开数据目录"}
 
     # ------------------------------------------------------------ 后台自动化
-    def _approval_loop(self):
-        while not self._stop.wait(5):
-            if not cdp:
+    def _poll_approval_once(self):
+        if not cdp:
+            return
+        for pid, port in list(self.running.items()):
+            if not cdp.is_alive(port):
                 continue
-            for pid, port in list(self.running.items()):
-                if not cdp.is_alive(port):
+            with self.lock:
+                p = self.store.get(pid)
+                if not p:
                     continue
-                found = False
-                try:
-                    for t in cdp.page_targets(port)[:6]:
-                        client = cdp.CDPClient(t["webSocketDebuggerUrl"])
-                        try:
-                            r = client.evaluate(cdp.APPROVAL_DETECT_JS,
-                                                timeout=5)
-                        finally:
-                            client.close()
-                        if isinstance(r, dict) and r.get("found"):
-                            found = True
-                            break
-                except Exception:
-                    continue
+                auto = self.effective_auto_approve(p)
+                detect = self.approval_detect_enabled
+                kws = self.approval_keywords
+            if not auto and not detect:
                 with self.lock:
                     p = self.store.get(pid)
-                    if not p:
-                        continue
-                    if found and not p.get("approval_pending_at"):
-                        p["approval_pending_at"] = _now_ms()
-                        self.approval_ours.add(pid)
-                        self.store.save()
-                    elif not found and pid in self.approval_ours:
+                    if p and pid in self.approval_ours:
                         p["approval_pending_at"] = 0
                         self.approval_ours.discard(pid)
                         self.store.save()
+                continue
+            found = False
+            auto_clicked = None
+            try:
+                script = (cdp.muse_auto_approve_js(kws) if auto
+                          else cdp.APPROVAL_DETECT_JS)
+                for t in cdp.page_targets(port)[:6]:
+                    client = cdp.CDPClient(t["webSocketDebuggerUrl"])
+                    try:
+                        r = client.evaluate(script, timeout=5)
+                        if auto and isinstance(r, dict) \
+                                and r.get("action") == "click" \
+                                and r.get("x") is not None \
+                                and r.get("y") is not None:
+                            label = str(r.get("label") or "Allow")
+                            ck_key = (pid, label)
+                            now_mono = time.monotonic()
+                            if now_mono - self._last_click_cooldown.get(
+                                    ck_key, 0.0) >= 2.5:
+                                cdp.dispatch_trusted_click(
+                                    client, r["x"], r["y"], timeout=5)
+                                self._last_click_cooldown[ck_key] = now_mono
+                                auto_clicked = {
+                                    "ts": _now_ms(),
+                                    "id": pid,
+                                    "label": label,
+                                    "host": str(r.get("host") or "muse.ai"),
+                                }
+                            found = False
+                            break
+                    finally:
+                        client.close()
+                    if not auto and isinstance(r, dict) and r.get("found"):
+                        found = True
+                        break
+            except Exception:
+                continue
+            with self.lock:
+                p = self.store.get(pid)
+                if not p:
+                    continue
+                if auto_clicked:
+                    auto_clicked["name"] = p["name"]
+                    self.auto_approved_counts[pid] = (
+                        self.auto_approved_counts.get(pid, 0) + 1)
+                    self.last_auto_approved[pid] = auto_clicked
+                    self.approval_history.insert(0, auto_clicked)
+                    del self.approval_history[30:]
+                    if p.get("approval_pending_at"):
+                        p["approval_pending_at"] = 0
+                        self.approval_ours.discard(pid)
+                        self.store.save()
+                elif found and not p.get("approval_pending_at"):
+                    p["approval_pending_at"] = _now_ms()
+                    self.approval_ours.add(pid)
+                    self.store.save()
+                elif not found and pid in self.approval_ours:
+                    p["approval_pending_at"] = 0
+                    self.approval_ours.discard(pid)
+                    self.store.save()
+
+    def _approval_loop(self):
+        while True:
+            with self.lock:
+                fast = any(
+                    self.effective_auto_approve(p)
+                    for p in self.store.profiles
+                    if p["id"] in self.running)
+            if self._stop.wait(1.5 if fast else 4.0):
+                break
+            self._poll_approval_once()
 
     def _quota_loop(self):
         while not self._stop.wait(60):
@@ -1103,24 +1257,31 @@ font-size:13px;font-weight:600;color:var(--muted);transition:.16s}
 .chip:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--text);transform:translateY(-1px)}
 .chip.on{background:linear-gradient(120deg,var(--accent),var(--accent2));border-color:transparent;
 color:var(--on-accent);box-shadow:0 5px 14px color-mix(in srgb,var(--accent) 38%,transparent)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
-.card{background:var(--surface);border-radius:var(--radius);padding:13px 15px;box-shadow:var(--shadow);
-border:1px solid var(--border);transition:transform .18s,box-shadow .18s,border-color .18s;position:relative}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+.card{background:var(--surface);border-radius:var(--radius);padding:14px 16px;box-shadow:var(--shadow);
+border:1px solid var(--border);transition:transform .18s,box-shadow .18s,border-color .18s;position:relative;
+display:flex;flex-direction:column;height:100%}
 .card:hover{transform:translateY(-3px);box-shadow:var(--shadow-hover);
 border-color:color-mix(in srgb,var(--accent) 32%,var(--border))}
 .card.approval{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger),var(--shadow)}
-.crow{display:flex;gap:10px;align-items:center}
+.crow{display:flex;gap:11px;align-items:flex-start}
 .avatar{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:#fff;
 font-size:17px;font-weight:800;flex:none;
 box-shadow:0 6px 16px rgba(0,0,0,.2),inset 0 1px 0 rgba(255,255,255,.35)}
-.cname{font-size:15px;font-weight:800;display:flex;gap:7px;align-items:center;flex-wrap:wrap;letter-spacing:.01em}
+.cname{font-size:15px;font-weight:800;display:flex;gap:6px;align-items:center;flex-wrap:wrap;letter-spacing:.01em}
 .tag{font-size:11px;padding:2.5px 9px;border-radius:999px;font-weight:700;background:var(--soft);color:var(--accent2)}
 body.dark .tag{color:#c9c2ff}
 .tag.run{background:#dcf5e8;color:var(--ok)}body.dark .tag.run{background:#173a29}
+.tag.auto{background:#e3f7ee;color:#16834e;border:1px solid rgba(31,157,99,.25)}body.dark .tag.auto{background:#153626;color:#72e0a5;border-color:rgba(114,224,165,.24)}
+.tag.manual{background:var(--bg);color:var(--muted);border:1px solid var(--border)}
 .tag.appr{background:#fde3e4;color:var(--danger);animation:pulse 1.2s infinite}
 @keyframes pulse{50%{opacity:.55}}
-.meta{color:var(--muted);font-size:12px;margin-top:2px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:break-all}
-.qbar{height:6px;background:var(--soft);border-radius:99px;overflow:hidden;margin:9px 0 5px;
+.meta{color:var(--muted);font-size:12px;margin-top:4px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:break-all}
+.meta-list{margin-top:6px;display:flex;flex-direction:column;gap:2px}
+.meta-row{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;line-height:1.45;min-width:0}
+.meta-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta-row.err{color:var(--danger);font-weight:600}
+.qbar{height:6px;background:var(--soft);border-radius:99px;overflow:hidden;margin:10px 0 5px;
 box-shadow:inset 0 1px 3px rgba(30,27,75,.14)}
 .qfill{height:100%;border-radius:99px;min-width:0;
 background:linear-gradient(90deg,var(--ok),#35c47f);box-shadow:inset 0 1px 0 rgba(255,255,255,.4);
@@ -1129,9 +1290,25 @@ transition:width .55s cubic-bezier(.22,.8,.3,1)}
 .qfill.low{background:linear-gradient(90deg,var(--danger),#ff7a7e)}
 .qtext{font-size:12.5px;color:var(--muted);display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
 .qtext b{color:var(--text)}
-.cacts{display:flex;gap:7px;margin-top:10px}
+.cacts{display:flex;gap:7px;margin-top:auto;padding-top:12px}
 .btn{padding:7px 14px;border-radius:11px;font-weight:700;font-size:13.5px;background:var(--soft);
 color:var(--accent2);transition:transform .15s,filter .15s,box-shadow .15s}body.dark .btn{color:#c9c2ff}
+.appr-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.appr-pill{display:inline-flex;align-items:center;gap:7px;padding:7px 14px;border-radius:999px;font-size:12.5px;
+font-weight:700;border:1.5px solid var(--border);background:var(--surface);color:var(--text);box-shadow:var(--shadow);transition:.16s}
+.appr-pill:hover{transform:translateY(-1px);border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+.appr-pill .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.appr-pill.on{background:linear-gradient(120deg,#169c5b,#1f9d63);border-color:transparent;color:#fff;
+box-shadow:0 6px 16px rgba(31,157,99,.3)}
+.appr-pill.on .dot{background:#a7ffcf;box-shadow:0 0 0 3px rgba(167,255,207,.28)}
+.fsec{font-size:11.5px;font-weight:800;letter-spacing:.08em;color:var(--accent);margin:18px 0 4px;padding-top:12px;
+border-top:1px dashed var(--border)}
+.switch-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border-radius:14px;
+background:var(--bg);border:1px solid var(--border);margin-top:10px}
+.switch-row input[type=checkbox]{width:auto;transform:scale(1.25);accent-color:var(--accent);flex:none}
+.hist-list{display:flex;flex-direction:column;gap:8px;margin-top:8px;max-height:220px;overflow:auto}
+.hist-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;border-radius:11px;
+background:var(--bg);border:1px solid var(--border);font-size:12.5px}
 .btn:hover{filter:brightness(.965);transform:translateY(-1px)}
 .btn:active{transform:translateY(0)}
 .btn.primary{background:linear-gradient(120deg,var(--accent),var(--accent2));color:var(--on-accent);flex:1;
@@ -1421,15 +1598,19 @@ body.just-launched .card:nth-child(n+5){animation-delay:.28s}
 <div class="toast" id="toast"></div>
 <script>
 const TOKEN="__TOKEN__";
-let S=null,view="accounts",platF="全部",groupF="全部",query="",sortBy="recent",filtersOpen=false;
+let S=null,view="accounts",platF="全部",groupF="全部",query="",sortBy="recent",filtersOpen=true,apprOnly=false,lastSeenApprTs=0;
 const PCOLOR={Muse:"linear-gradient(135deg,#d97757,#b85c3e)",Gemini:"linear-gradient(135deg,#4285f4,#7b5cf0)",
 ChatGPT:"linear-gradient(135deg,#10a37f,#0b7a5e)"};
 const I18N={zh:{accounts:"账号",quota:"额度",pool:"代理池",groups:"群组",sync:"⇅ 同步",set:"⚙ 设置",
 new:"＋ 新建账号",search:"搜索账号 / 备注 / 分组…",launch:"▶ 启动",edit:"编辑",all:"全部",
-running:"运行中",approval:"🔴 待审批",noquota:"额度未录入",remain:"剩余"},
+running:"运行中",approval:"🔴 待审批",noquota:"额度未录入",remain:"剩余",
+autoOn:"Muse 自动审批：已开启",autoOff:"Muse 自动审批：已关闭",autoBadge:"⚡ 自动允许",manualBadge:"🛡 仅手动",
+rules:"审批规则/日志"},
 en:{accounts:"Accounts",quota:"Quota",pool:"Proxy Pool",groups:"Groups",sync:"⇅ Sync",set:"⚙ Settings",
 new:"＋ New Account",search:"Search name / note / group…",launch:"▶ Launch",edit:"Edit",all:"All",
-running:"Running",approval:"🔴 Approval",noquota:"No quota yet",remain:"Left"}};
+running:"Running",approval:"🔴 Approval",noquota:"No quota yet",remain:"Left",
+autoOn:"Muse Auto-Approve: ON",autoOff:"Muse Auto-Approve: OFF",autoBadge:"⚡ Auto-Allow",manualBadge:"🛡 Manual",
+rules:"Rules & Log"}};
 const t=k=>(I18N[S?.settings.language]||I18N.zh)[k]||k;
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(action,body={}){
@@ -1443,7 +1624,12 @@ function toast(msg,err){const el=document.getElementById("toast");el.textContent
 async function act(action,body,refresh=true){try{const d=await api(action,body);
  if(d.msg)toast(d.msg); if(refresh)await load(); return d;}
  catch(e){toast(e.message,true);throw e;}}
-async function load(){S=await api("state");applyTheme();render();}
+async function load(){S=await api("state");
+ const latest=(S.approval?.history||[])[0];
+ if(latest&&latest.ts>lastSeenApprTs){
+  if(lastSeenApprTs>0)toast(`⚡ 已自动允许「${latest.name}」（${latest.label}）`);
+  lastSeenApprTs=latest.ts;}
+ applyTheme();render();}
 function applyTheme(){const st=S.settings,th=S.themes[st.theme];
  const dark=st.mode==="dark"||(st.mode==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);
  document.body.classList.toggle("dark",dark);
@@ -1467,56 +1653,88 @@ function render(){const nav=document.getElementById("nav");
  `<button class="${view===v?"on":""}" onclick="view='${v}';render()">${t(v)}</button>`).join("");
  const run=S.profiles.filter(p=>p.running).length;
  const appr=S.profiles.filter(p=>p.approval_pending_at).length;
+ const autoCnt=S.approval?.total_auto_approved||0;
  const poolFail=(S.pool_health_summary||[0,0])[1]||0;
  document.getElementById("hstats").textContent=
- `${S.profiles.length} 个账号 · ${run} 运行中${appr?" · 🔴 "+appr+" 待审批":""}${poolFail?" · ⚠ 代理池 "+poolFail+" 个节点连不上":""} · v${S.version}`;
+ `${S.profiles.length} 个账号 · ${run} 运行中${S.approval?.auto_enabled?" · ⚡ Muse 自动审批开":""}${autoCnt?"（已允许 "+autoCnt+" 次）":""}${appr?" · 🔴 "+appr+" 待审批":""}${poolFail?" · ⚠ 代理池 "+poolFail+" 个节点连不上":""} · v${S.version}`;
  document.getElementById("fab").style.display=view==="accounts"?"":"none";
  ({accounts:renderAccounts,quota:renderQuota,pool:renderPool,groups:renderGroups})[view]();}
 function filtered(){let ps=S.profiles.filter(p=>{
  const plat=platF==="全部"||(platF==="其他"?!PCOLOR[p.platform]:p.platform===platF);
  const grp=groupF==="全部"||(groupF==="未分组"?!p.group:p.group===groupF);
+ const ap=!apprOnly||!!p.approval_pending_at;
  const q=query.toLowerCase();
- const hit=!q||(p.name+p.note+p.group+p.platform).toLowerCase().includes(q);
- return plat&&grp&&hit;});
+ const hit=!q||(p.name+p.note+p.group+p.platform+p.proxy_display).toLowerCase().includes(q);
+ return plat&&grp&&ap&&hit;});
  if(sortBy==="name")ps.sort((a,b)=>a.name.localeCompare(b.name));
  else if(sortBy==="quota")ps.sort((a,b)=>((a.show_quota?a.quota.pct:null)??999)-((b.show_quota?b.quota.pct:null)??999));
  else ps.sort((a,b)=>(b.pinned-a.pinned)||(b.last_active_at-a.last_active_at));
  return ps;}
+function filterSummaryHTML(){
+ const active=[query?`搜索「${query}」`:"",platF!=="全部"?platF:"",groupF!=="全部"?groupF:"",apprOnly?"仅看待审批":""].filter(Boolean);
+ return active.length?`<span class="small">筛选中：${esc(active.join(" · "))} <a href="#" onclick="query='';platF='全部';groupF='全部';apprOnly=false;renderAccounts();return false">清除</a></span>`:"";
+}
+function updateAccountGrid(){
+ const ps=filtered();
+ const fs=document.getElementById("filter-status");
+ if(fs)fs.innerHTML=filterSummaryHTML();
+ const grid=document.getElementById("accounts-grid");
+ if(!grid)return;
+ grid.innerHTML=ps.length?`<div class="grid">${ps.map(cardHTML).join("")}</div>`
+ :`<div class="empty">${S.profiles.length?"没有匹配的账号，试试清除筛选":"还没有账号<br>点右下角「新建账号」，选好地区时区和代理再首次登录"}</div>`;
+}
 function renderAccounts(){const groups=[...new Set(S.profiles.map(p=>p.group).filter(Boolean))];
  const chips=(vals,cur,fn)=>vals.map(v=>`<button class="chip ${cur===v?"on":""}" onclick="${fn}('${esc(v)}')">${esc(v)}</button>`).join("");
- const ps=filtered();
- const active=[query?`搜索「${query}」`:"",platF!=="全部"?platF:"",groupF!=="全部"?groupF:""].filter(Boolean);
+ const active=[query?`搜索「${query}」`:"",platF!=="全部"?platF:"",groupF!=="全部"?groupF:"",apprOnly?"仅看待审批":""].filter(Boolean);
+ const appr=S.profiles.filter(p=>p.approval_pending_at).length;
  const poolFail=(S.pool_health_summary||[0,0])[1]||0;
  const poolChecking=(S.pool_health_summary||[0,0,0])[2]||0;
+ const autoOn=!!S.approval?.auto_enabled;
  document.getElementById("main").innerHTML=`
- <div class="toolbar" style="margin-bottom:6px">
- <button class="btn" style="flex:none" onclick="filtersOpen=!filtersOpen;renderAccounts()">${filtersOpen?"▾":"⌕"} 搜索与筛选${active.length?"（"+active.length+"）":""}</button>
- ${active.length?`<span class="small">筛选中：${esc(active.join(" · "))} <a href="#" onclick="query='';platF='全部';groupF='全部';renderAccounts();return false">清除</a></span>`:""}
- ${poolFail?`<span class="small" style="color:#e5484d;cursor:pointer" onclick="view='pool';render()">⚠ 代理池 ${poolFail} 个节点连不上 · 点此查看</span>`
+ <div class="toolbar" style="margin-bottom:10px">
+ <button class="btn" style="flex:none" onclick="filtersOpen=!filtersOpen;renderAccounts()">${filtersOpen?"▾ 收起筛选":"▸ 展开筛选"}${active.length?"（"+active.length+"）":""}</button>
+ <span id="filter-status">${filterSummaryHTML()}</span>
+ ${appr?`<button class="btn danger" style="flex:none;padding:6px 12px;font-size:12.5px" onclick="apprOnly=!apprOnly;renderAccounts()">🔴 ${appr} 待审批${apprOnly?"（查看全部）":""}</button>`:""}
+ ${poolFail?`<span class="small" style="color:#e5484d;cursor:pointer" onclick="view='pool';render()">⚠ 代理池 ${poolFail} 个节点连不上 · 查看</span>`
  :poolChecking?`<span class="small">正在检测代理池连通性…（${poolChecking} 个）</span>`:""}
+ <div class="appr-bar">
+  <button class="appr-pill ${autoOn?"on":""}" onclick="act('toggle_auto_approve',{})" title="点击一键开启或关闭 Muse 全自动审批（自动点允许）">
+   <span class="dot"></span><span>${autoOn?t("autoOn"):t("autoOff")}</span>
+  </button>
+  <button class="btn" style="flex:none;padding:7px 12px;font-size:12.5px" onclick="openApprovalSettings()">⚙ ${t("rules")}</button>
+ </div>
  </div>
  ${filtersOpen?`<div class="toolbar"><div class="search"><span>🔍</span>
- <input placeholder="${t("search")}" value="${esc(query)}" oninput="query=this.value;renderAccounts();const i=document.querySelector('.search input');i.focus();i.setSelectionRange(i.value.length,i.value.length)"></div>
- <select class="sort" onchange="sortBy=this.value;renderAccounts()">
+ <input id="acc-search" placeholder="${t("search")}" value="${esc(query)}" oninput="query=this.value;updateAccountGrid()"></div>
+ <select class="sort" onchange="sortBy=this.value;updateAccountGrid()">
  <option value="recent" ${sortBy==="recent"?"selected":""}>最近活跃</option>
  <option value="name" ${sortBy==="name"?"selected":""}>名称</option>
  <option value="quota" ${sortBy==="quota"?"selected":""}>额度低优先</option></select></div>
  <div class="chips">${chips(["全部","Muse","Gemini","ChatGPT","其他"],platF,"setPlat")}</div>
  ${groups.length?`<div class="chips">${chips(["全部",...groups,"未分组"],groupF,"setGroup")}</div>`:""}`:""}
- ${ps.length?`<div class="grid">${ps.map(cardHTML).join("")}</div>`
- :`<div class="empty">还没有账号<br>点右下角「新建账号」，选好地区时区和代理再首次登录</div>`}`;}
+ <div id="accounts-grid"></div>`;
+ updateAccountGrid();}
 function setPlat(v){platF=v;renderAccounts();}
 function setGroup(v){groupF=v;renderAccounts();}
 function cardHTML(p){const col=PCOLOR[p.platform]||"linear-gradient(135deg,var(--accent),var(--accent2))";
+ const autoTag=p.effective_auto_approve
+  ?`<span class="tag auto">${t("autoBadge")}${p.auto_approved_count?" · "+p.auto_approved_count:""}</span>`
+  :(p.auto_approve==="off"?`<span class="tag manual">${t("manualBadge")}</span>`:"");
  return `<div class="card ${p.approval_pending_at?"approval":""}">
  <div class="crow"><div class="avatar" style="background:${col}">${esc((p.name||"?")[0].toUpperCase())}</div>
  <div style="flex:1;min-width:0"><div class="cname">${p.pinned?"📌":""}${esc(p.name)}
  ${p.platform?`<span class="tag">${esc(p.platform)}</span>`:""}
  ${p.group?`<span class="tag">${esc(p.group)}</span>`:""}
  ${p.running?`<span class="tag run">● ${t("running")}</span>`:""}
+ ${autoTag}
  ${p.approval_pending_at?`<span class="tag appr">${t("approval")}</span>`:""}</div>
- <div class="meta">${esc(p.timezone)} · ${esc(p.language)}<br>${esc(p.proxy_display)}${p.note?"<br>📝 "+esc(p.note):""}${p.bound_node_unreachable?'<br><span style="color:#e5484d">⚠ 绑定的代理节点连不上（代理池检测）</span>':""}</div></div>
- <button style="font-size:20px;color:var(--muted);padding:4px 8px" onclick="toggleMenu(event,'${p.id}')">⋯</button></div>
+ <div class="meta-list">
+  <div class="meta-row" title="${esc(p.timezone+" · "+p.language)}"><span>◷ ${esc(p.timezone)} · ${esc(p.language)}</span></div>
+  <div class="meta-row" title="${esc(p.proxy_display)}"><span>⤴ ${esc(p.proxy_display)}</span></div>
+  ${p.note?`<div class="meta-row" title="${esc(p.note)}"><span>📝 ${esc(p.note)}</span></div>`:""}
+  ${p.bound_node_unreachable?'<div class="meta-row err"><span>⚠ 绑定的代理节点连不上（代理池检测）</span></div>':""}
+ </div></div>
+ <button style="font-size:20px;color:var(--muted);padding:4px 8px;flex:none" onclick="toggleMenu(event,'${p.id}')">⋯</button></div>
  <div id="menu-${p.id}"></div>
  ${p.show_quota?quotaHTML(p):""}
  <div class="cacts"><button class="btn primary" onclick="act('launch',{id:'${p.id}'})">${t("launch")}</button>
@@ -1527,6 +1745,7 @@ function toggleMenu(ev,id){ev.stopPropagation();const p=S.profiles.find(x=>x.id=
  if(el.innerHTML){el.innerHTML="";return;}
  document.querySelectorAll("[id^=menu-]").forEach(m=>m.innerHTML="");
  el.innerHTML=`<div class="menu">
+ <button onclick="act('toggle_auto_approve',{id:'${id}'})">${p.effective_auto_approve?"🛡 关闭此号自动审批":"⚡ 开启此号自动审批"}</button>
  <button onclick="act('pin',{id:'${id}'})">${p.pinned?"取消置顶":"📌 置顶"}</button>
  ${p.show_quota?`<button onclick="openQuota('${id}')">额度录入</button>`:""}
  <button onclick="openCustom('${id}')">环境信息（高级）</button>
@@ -1549,14 +1768,19 @@ function openAccount(id){const p=id?S.profiles.find(x=>x.id===id):null;
  sheet(`<h2>${p?"编辑账号":"新建账号"}</h2><div class="sub">${p?"保存后下次启动生效":"要素创建时定型，首次打开前生效"}</div>
  <label>平台</label><div class="plats" id="plats"></div>
  <div class="small" style="margin-top:6px">Muse / Gemini / ChatGPT 显示额度；Outlook、Gmail 等非 AI 账号选「自定义」，不显示额度、不自动抓取（主页是邮箱域名时即使标签残留 Muse 也隐藏）。</div>
- <label>显示额度</label><select id="f-quota-display">
- <option value="" ${!p?.quota_display?"selected":""}>自动（AI 显示 / 非 AI 隐藏）</option>
- <option value="show" ${p?.quota_display==="show"?"selected":""}>显示额度</option>
- <option value="hide" ${p?.quota_display==="hide"?"selected":""}>隐藏额度</option></select>
  <div class="frow"><div><label>账号名称</label><input id="f-name" value="${esc(p?.name||"")}" placeholder="如 Muse-01"></div>
  <div><label>分组（可自定义）</label><input id="f-group" list="glist" value="${esc(p?.group||"")}">
  <datalist id="glist">${groups.map(g=>`<option value="${esc(g)}">`).join("")}</datalist></div></div>
  <label>备注</label><input id="f-note" value="${esc(p?.note||"")}">
+ <div class="frow"><div><label>显示额度</label><select id="f-quota-display">
+ <option value="" ${!p?.quota_display?"selected":""}>自动（AI 显示 / 非 AI 隐藏）</option>
+ <option value="show" ${p?.quota_display==="show"?"selected":""}>显示额度</option>
+ <option value="hide" ${p?.quota_display==="hide"?"selected":""}>隐藏额度</option></select></div>
+ <div><label>Muse 自动审批（自动点允许）</label><select id="f-auto-approve">
+ <option value="" ${!p?.auto_approve?"selected":""}>跟随全局（当前：${S.approval?.auto_enabled?"开启":"关闭"}）</option>
+ <option value="on" ${p?.auto_approve==="on"?"selected":""}>始终自动允许</option>
+ <option value="off" ${p?.auto_approve==="off"?"selected":""}>仅提醒不自动点</option></select></div></div>
+ <div class="fsec">环境与指纹</div>
  <div class="frow"><div><label>地区预设（时区+语言）</label><select id="f-region" onchange="regionPick()">
  ${S.regions.map(r=>`<option value="${r.id}" ${p&&p.region===r.id?"selected":""}>${esc(r.label)}</option>`).join("")}</select></div>
  <div><label>系统</label><select id="f-os">
@@ -1569,6 +1793,7 @@ function openAccount(id){const p=id?S.profiles.find(x=>x.id===id):null;
  <label>机型模板（可选，安卓身份）</label><select id="f-device"><option value="">不套用</option>
  ${S.devices.map((d,i)=>`<option value="${i}">${esc(d)}</option>`).join("")}</select>
  <label>主页 URL</label><input id="f-home" value="${esc(p?.home_url||S.platforms[formPlat]||"")}">
+ <div class="fsec">代理与测速</div>
  <label>代理 / 节点链接（vless:// vmess:// trojan:// ss:// hysteria2:// socks5:// http://，留空直连）</label>
  <textarea id="f-proxy" rows="2" placeholder="粘贴代理或节点链接；留空 = 直连（测本机出口）">${esc(p?.proxy_text||"")}</textarea>
  ${S.pool.nodes.length?`<label>从代理池选择</label><select onchange="if(this.value)document.getElementById('f-proxy').value=this.value">
@@ -1606,6 +1831,7 @@ async function saveAccount(id,open){const body={id,name:val("f-name"),platform:f
  timezone:val("f-tz"),language:val("f-lang"),device:val("f-device"),
  home_url:val("f-home"),proxy:val("f-proxy"),
  quota_display:val("f-quota-display"),
+ auto_approve:val("f-auto-approve"),
  pinned:document.getElementById("f-pin").checked,open};
  try{let d=await act(id?"update":"create",body);
  if(d.need_confirm){if(confirm(d.msg)){body.confirm_os_change=true;
@@ -1940,7 +2166,7 @@ async function doImport(policy){const f=document.getElementById("sy-file").files
  if(pv.need_password){toast("文件已加密，填导入密码",true);return;}
  if(!confirm(`文件含 ${pv.preview.total} 个账号：新增 ${pv.preview.new}，冲突 ${pv.preview.conflict}。继续导入？`))return;
  await act("import_apply",{text,password,policy});closeSheet();}
-function openSettings(){const st=S.settings;
+function openSettings(){const st=S.settings,ap=S.approval||{};
  sheet(`<h2>设置</h2>
  <label>深浅模式</label><div class="plats">${[["system","跟随系统"],["light","浅色"],["dark","深色"]]
  .map(([v,l])=>`<button class="plat ${st.mode===v?"on":""}" style="${st.mode===v?"background:var(--accent)":""}"
@@ -1956,6 +2182,10 @@ function openSettings(){const st=S.settings;
  <button class="btn" style="flex:none" onclick="saveSettings({browser_path:val('st-browser')})">保存</button></div>
  <div class="small" style="margin-top:8px">浏览器：${S.browser_found?"已找到":"未找到，请安装 Chrome 或填路径"} ·
  sing-box 核心：${S.core_found?"已就绪":"未下载（节点转发需要）"}<br>数据目录：${esc(S.data_dir)}</div>
+ <label>Muse 自动审批与检测</label>
+ <div class="switch-row"><div><b>${ap.auto_enabled?"⚡ Muse 全自动审批已开启":"🛡 当前为仅提醒模式"}</b>
+ <div class="small">全局开关 · 可按账号覆盖 · 最近已自动允许 ${ap.total_auto_approved||0} 次</div></div>
+ <button class="btn" style="flex:none" onclick="openApprovalSettings()">设置与日志</button></div>
  <label>代理池连通性检测</label>
  <label class="check"><input type="checkbox" ${S.pool_health_enabled?"checked":""}
  onchange="act('settings',{...S.settings,pool_health_enabled:this.checked}).then(()=>{closeSheet();openSettings();})">
@@ -1968,6 +2198,35 @@ function openSettings(){const st=S.settings;
  <div class="sacts"><button class="btn" onclick="act('download_core',{},false).then(()=>load())">下载 sing-box 核心</button>
  <button class="btn" onclick="act('open_data',{},false)">打开数据目录</button>
  <button class="btn primary" onclick="closeSheet()">关闭</button></div>`);}
+function openApprovalSettings(){const ap=S.approval||{detect_enabled:true,auto_enabled:false,keywords:"允许,批准,Allow,Approve",history:[]};
+ const hist=ap.history||[];
+ sheet(`<h2>Muse 自动审批与检测</h2>
+ <div class="sub">开启后，Muse 页面（muse.ai）出现审批卡时自动通过真实鼠标事件点击允许，无需人工逐个确认；关闭时仅标红提醒。</div>
+ <div class="switch-row"><div><b>⚡ Muse 全自动审批（自动点允许）</b>
+ <div class="small">仅在 muse.ai 域名且匹配审批卡片上下文（含拒绝/取消配对或审批语义）时点击；排除通知/定位/麦克风等浏览器权限。</div></div>
+ <input type="checkbox" id="ap-auto" ${ap.auto_enabled?"checked":""}></div>
+ <div class="switch-row"><div><b>🔴 未开启自动审批时检测并标红提醒</b>
+ <div class="small">后台每 4 秒扫描运行中的账号标签页，发现疑似审批按钮时卡片标红。</div></div>
+ <input type="checkbox" id="ap-detect" ${ap.detect_enabled!==false?"checked":""}></div>
+ <label>匹配按钮关键词（逗号分隔）</label>
+ <div style="display:flex;gap:8px"><input id="ap-kw" value="${esc(ap.keywords||"允许,批准,Allow,Approve")}" style="flex:1">
+ <button class="btn" style="flex:none" onclick="document.getElementById('ap-kw').value='允许,批准,Allow,Approve'">恢复默认</button></div>
+ <div class="fsec">最近自动审批记录（${hist.length}）</div>
+ ${hist.length?`<div class="hist-list">${hist.map(h=>`<div class="hist-item">
+ <div><b>⚡ ${esc(h.name||h.id)}</b> · <span class="tag auto" style="padding:1px 7px">${esc(h.label)}</span>
+ <div class="small">${esc(h.host||"muse.ai")}</div></div>
+ <span class="small">${fmtMs(h.ts)}</span></div>`).join("")}</div>`
+ :`<div class="small" style="margin-top:6px">暂无自动审批记录（启动 Muse 账号并开启开关后出现审批卡会自动记录在这里）</div>`}
+ <div class="sacts">
+ ${hist.length?`<button class="btn danger" onclick="act('approval_settings',{clear_history:true}).then(()=>openApprovalSettings())">清空记录</button>`:""}
+ <button class="btn primary" onclick="saveApprovalSettings()">保存设置</button>
+ <button class="btn" onclick="closeSheet()">关闭</button></div>`);}
+async function saveApprovalSettings(){
+ await act("approval_settings",{
+  auto_enabled:document.getElementById("ap-auto").checked,
+  detect_enabled:document.getElementById("ap-detect").checked,
+  keywords:val("ap-kw")});
+ closeSheet();}
 let updateKnown=null;
 async function checkUpdate(){toast("正在检查 GitHub…");
  try{const d=await act("update_check",{},false);showUpdate(d.update);}
@@ -1996,6 +2255,7 @@ async function silentUpdateCheck(){try{const d=await act("update_check",{},false
  updateKnown=d.update.newer?d.update.version:null;markUpdateDot();}catch(e){}}
 async function saveSettings(patch){const d=await act("settings",
  {...S.settings,...patch},false);S.settings=d.settings;await load();openSettings();}
+addEventListener("keydown",e=>{if(e.key==="Escape"&&document.getElementById("mask").classList.contains("show"))closeSheet();});
 
 /* launch splash (v0.5.4): ~1.6s, click/key to skip, reduced-motion skips */
 (function(){const sp=document.getElementById("splash");if(!sp)return;
@@ -2018,7 +2278,7 @@ async function saveSettings(patch){const d=await act("settings",
  setTimeout(finish,1600);})();
 setInterval(()=>api("heartbeat").catch(()=>{}),3000);api("heartbeat").catch(()=>{});
 setInterval(()=>{if(!document.getElementById("mask").classList.contains("show")
- &&!document.querySelector(".menu"))load().catch(()=>{});},6000);
+ &&!document.querySelector(".menu"))load().catch(()=>{});},3500);
 load().then(()=>{setTimeout(silentUpdateCheck,2500);const h=location.hash.slice(1);
  if(["quota","pool","groups"].includes(h)){view=h;render();}
  if(h==="new")openAccount();}).catch(e=>toast(e.message,true));

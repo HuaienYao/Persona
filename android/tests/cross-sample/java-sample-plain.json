@@ -3,7 +3,7 @@
   "environments": [{
     "bookmarks": [],
     "note": "",
-    "createdAt": 1798680628844,
+    "createdAt": 1798704181379,
     "proxy": {
       "port": 1080,
       "pass": "p",
@@ -12,29 +12,29 @@
       "type": "socks5",
       "user": "u"
     },
-    "seed": 1728314796709226508,
+    "seed": -6676796259521506051,
     "identity": {
       "screenWidth": 360,
-      "languages": "ja-JP,ja,en-US,en",
-      "timezone": "Asia/Tokyo",
+      "languages": "ko-KR,ko,en-US,en",
+      "timezone": "Asia/Seoul",
       "screenHeight": 780,
       "dpr": 3,
-      "userAgent": "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36",
-      "language": "ja-JP",
+      "userAgent": "Mozilla/5.0 (Linux; Android 13; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.137 Mobile Safari/537.36",
+      "language": "ko-KR",
       "deviceMemory": 8,
-      "webglRenderer": "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)",
+      "webglRenderer": "ANGLE (Qualcomm, Adreno (TM) 750, OpenGL ES 3.2)",
       "maxTouchPoints": 5,
       "chromeVersion": "133.0.6943.137",
       "hardwareConcurrency": 8,
-      "androidVersion": "14",
+      "androidVersion": "13",
       "webglVendor": "Google Inc. (Qualcomm)",
-      "model": "SM-S911B",
+      "model": "SM-S921B",
       "brand": "samsung"
     },
     "name": "跨端样本",
     "lastUrl": "",
     "visitedDomains": [],
-    "uuid": "7bef9309-688c-4cae-8ec3-db87ecd52ff4",
+    "uuid": "2cb0c90f-0e1c-4699-8d32-eedb221a72a2",
     "account": {
       "quotaUrl": "https://muse.ai/",
       "pinned": false,
@@ -43,8 +43,9 @@
       "quotaNote": "",
       "approvalPendingAt": 0,
       "quotaTotal": -1,
+      "autoApprove": "",
       "quotaRegex": "已使用\\s*(\\d+(?:\\.\\d+)?)\\s*%",
-      "lastActiveAt": 1798680628844,
+      "lastActiveAt": 1798704181379,
       "quotaRemaining": -1,
       "homeUrl": "https://muse.ai/",
       "quotaUpdatedAt": 0,
@@ -57,9 +58,9 @@
       "group": "",
       "quotaUnit": "%"
     },
-    "updatedAt": 1798680628844
+    "updatedAt": 1798704181379
   }],
   "format": "fbrowser-export",
-  "exportedAt": 1798680628844,
+  "exportedAt": 1798704181379,
   "version": 1
 }
