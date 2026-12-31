@@ -42,12 +42,18 @@ class MockWorker:
             def do_GET(self):
                 if self.path == "/":
                     return self._send(200, {"ok": True})
-                sync_id = self.path.removeprefix("/v1/sync/")
+                sync_id = self.path.removeprefix(
+                    "/v1/sync/").split("?")[0]
                 rec = outer.records.get(sync_id)
                 if rec is None:
                     return self._send(404, {"error": "not found"})
                 if self._token_hash() != rec["token_hash"]:
                     return self._send(401, {"error": "unauthorized"})
+                if "meta=1" in self.path:
+                    return self._send(200, {
+                        "exists": True,
+                        "updatedAt": rec["updatedAt"],
+                        "device": rec["device"]})
                 return self._send(200, {"blob": rec["blob"],
                                         "updatedAt": rec["updatedAt"],
                                         "device": rec["device"]})

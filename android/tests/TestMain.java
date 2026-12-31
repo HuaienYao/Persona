@@ -1231,6 +1231,12 @@ public class TestMain {
                 "https://w.dev/v1/sync/abc12345");
         eq("health url", CloudSync.healthUrl("https://w.dev"),
                 "https://w.dev/");
+        eq("meta url", CloudSync.metaUrl("https://w.dev/", "abc12345"),
+                "https://w.dev/v1/sync/abc12345?meta=1");
+        CloudSync.Remote meta = CloudSync.parseMeta(
+                "{\"exists\":true,\"updatedAt\":223456,\"device\":\"desktop\"}");
+        eq("meta updatedAt", meta.updatedAt, 223456L);
+        eq("meta device", meta.device, "desktop");
         check("http localhost allowed",
                 CloudSync.normalizeWorkerUrl("http://localhost:8787")
                         .equals("http://localhost:8787"));

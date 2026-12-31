@@ -240,6 +240,78 @@ class WebUITest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+class CloudPullAndroidPayloadTest(unittest.TestCase):
+    """回归：手机端上传后电脑 Web UI 下载合并曾报
+    too many values to unpack (expected 4)——带代理池时
+    pull_and_merge 返回 5 元组，act_cloud_pull 曾按 4 个解包。"""
+
+    def test_act_cloud_pull_android_upload(self):
+        import base64
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from test_cloudsync import MockWorker, make_profile
+        import cloudsync
+        import syncformat
+        sync_id, password = "my-sync-id", "secret-pw"
+        with MockWorker() as worker:
+            # 模拟手机端上传：app=android 明文加密后 base64 作 blob
+            plain = syncformat.build_export(
+                [make_profile("手机账号",
+                              "aaaaaaaa-0000-0000-0000-000000000001")],
+                app="android", groups=[],
+                proxy_pool={"nodes": [], "subscriptions": []})
+            blob = base64.b64encode(
+                syncformat.encrypt_text(plain, password)
+                .encode("utf-8")).decode()
+            token = cloudsync.derive_token(sync_id, password)
+            status, _ = cloudsync._request(
+                "PUT", f"{worker.url}/v1/sync/{sync_id}", token=token,
+                body={"blob": blob, "updatedAt": 123456,
+                      "device": "android"})
+            self.assertEqual(status, 200)
+
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            ui = webui.WebUI(app, data_root=tmp.name)
+            r = ui.act_cloud_pull({"worker_url": worker.url,
+                                   "sync_id": sync_id,
+                                   "password": password})
+            self.assertIn("新增 1", r["msg"])
+            names = [p["name"] for p in ui.state()["profiles"]]
+            self.assertEqual(names, ["手机账号"])
+            # 准实时轮询：开启自动同步后，云端无新版不下载；
+            # 手机再上传新版后一轮轮询即合并进来
+            import cloudsync as cs
+            cfg = cs.load_config(tmp.name)
+            cfg["auto"] = True
+            cs.save_config(tmp.name, cfg)
+            self.assertFalse(ui._cloud_poll_once())  # 已是最新
+            plain2 = syncformat.build_export(
+                [make_profile("手机账号",
+                              "aaaaaaaa-0000-0000-0000-000000000001",
+                              updated_at=999),
+                 make_profile("新账号",
+                              "bbbbbbbb-0000-0000-0000-000000000002")],
+                app="android", groups=[],
+                proxy_pool={"nodes": [], "subscriptions": []})
+            blob2 = base64.b64encode(
+                syncformat.encrypt_text(plain2, password)
+                .encode("utf-8")).decode()
+            status, _ = cs._request(
+                "PUT", f"{worker.url}/v1/sync/{sync_id}", token=token,
+                body={"blob": blob2, "updatedAt": 223456,
+                      "device": "android"})
+            self.assertEqual(status, 200)
+            self.assertTrue(ui._cloud_poll_once())
+            names = sorted(p["name"] for p in ui.state()["profiles"])
+            self.assertEqual(names, ["手机账号", "新账号"])
+            self.assertFalse(ui._cloud_poll_once())  # 合并后不再重复拉
+            # 远端无数据时不报错、如实提示（放最后：会改配置里的 sync_id）
+            r2 = ui.act_cloud_pull({"worker_url": worker.url,
+                                    "sync_id": "other-sync-id",
+                                    "password": password})
+            self.assertIn("远端暂无数据", r2["msg"])
+
+
 class LaunchSplashTest(unittest.TestCase):
     def test_splash_markup_and_guards(self):
         html = webui.HTML

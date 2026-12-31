@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
             }
             processQuotaQueue();
             checkSyncDirtiness();
+            maybeCloudPoll();
             if (current != null && !homeVisible
                     && AccountLogic.isMuseAccount(current)) {
                 maybeAutoQuota(current, false, "定时检查");
@@ -353,6 +354,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        activityResumed = false;
         for (WebView wv : poolViews.values()) wv.onPause();
         persistCurrentUrl();
         store.save();
@@ -362,7 +364,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        activityResumed = true;
         resumePoolViews();
+        maybeCloudPoll();
     }
 
     /** Foreground + same-egress background accounts run; others stay paused. */
@@ -8184,6 +8188,8 @@ public class MainActivity extends Activity {
     private String cachedSyncPassword;
     private String lastSeenSyncFingerprint;
     private long lastSyncChangeAt;
+    private volatile boolean activityResumed;
+    private long lastCloudPollAt;
 
     private SharedPreferences cloudPrefs() {
         return getSharedPreferences("cloud_sync", MODE_PRIVATE);
@@ -8931,6 +8937,42 @@ public class MainActivity extends Activity {
         String[] cfg = storedCloudConfig();
         if (cfg == null) return;
         doCloudDownload(cfg, false);
+    }
+
+    /**
+     * Near-real-time sync: while foreground and auto-sync is on, poll the
+     * cloud meta (?meta=1, no blob) every ~30s; download-merge only when
+     * the cloud is newer. Skipped while local edits are unpushed — the
+     * auto-upload path pull-merges newer cloud data first, so nothing is
+     * overwritten. Merge itself is per-UUID newer-wins.
+     */
+    private void maybeCloudPoll() {
+        if (!activityResumed || store == null || !cloudSyncAutoEnabled()
+                || cloudSyncBusy.get()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastCloudPollAt < 30_000) return;
+        String[] cfg = storedCloudConfig();
+        if (cfg == null) return;
+        String fp = CloudSync.localFingerprint(store.envs, store.groups,
+                store.pool);
+        String baseline = cloudPrefs().getString("baselineFingerprint", "");
+        if (!fp.equals(baseline)) return; // local dirty: push path converges
+        lastCloudPollAt = now;
+        new Thread(() -> {
+            try {
+                String token = CloudSync.tokenFor(cfg[1], cfg[2]);
+                HttpResult r = cloudHttp("GET",
+                        CloudSync.metaUrl(cfg[0], cfg[1]), token, null);
+                if (r.code < 200 || r.code >= 300) return;
+                CloudSync.Remote meta = CloudSync.parseMeta(r.body);
+                long known = cloudPrefs().getLong("cloudUpdatedAt", 0);
+                if (meta.updatedAt > known) {
+                    doCloudDownload(cfg, false);
+                }
+            } catch (Exception ignored) {
+                // network blip: next poll retries
+            }
+        }, "cloud-poll").start();
     }
 
     /**

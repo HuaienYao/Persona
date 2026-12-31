@@ -283,6 +283,21 @@ def remote_status(worker_url, sync_id, password, timeout=TIMEOUT,
             "blob_bytes": len(blob) * 3 // 4}
 
 
+def remote_meta(worker_url, sync_id, password, timeout=TIMEOUT,
+                opener=None):
+    """轻量查远端更新时间（?meta=1，不下 blob；旧 Worker 忽略参数
+    返回全量时同样可解析）。返回 {exists, updated_at, device}。"""
+    url, _ = validate_credentials(worker_url, sync_id, password)
+    token = derive_token(sync_id, password)
+    status, data = _request("GET", _sync_url(url, sync_id) + "?meta=1",
+                            token=token, timeout=timeout, opener=opener)
+    if status == 404 or not data:
+        return {"exists": False, "updated_at": 0, "device": ""}
+    return {"exists": True,
+            "updated_at": int(data.get("updatedAt") or 0),
+            "device": str(data.get("device") or "")}
+
+
 def push(worker_url, sync_id, password, profiles, groups,
          timeout=TIMEOUT, opener=None, proxy_pool=None):
     """把本机全部环境+群组（+代理池）加密上传。返回 {updated_at, env_count, ...}。"""

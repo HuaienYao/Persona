@@ -7,7 +7,7 @@
 // 协议：
 //   GET    /                  健康检查
 //   PUT    /v1/sync/{syncId}  上传（首次创建 / 覆盖更新）
-//   GET    /v1/sync/{syncId}  下载
+//   GET    /v1/sync/{syncId}  下载（?meta=1 只返回更新时间/设备）
 //   DELETE /v1/sync/{syncId}  删除记录与全部分片
 // 鉴权：Header  Authorization: Bearer <token>（token 长度至少 32）
 
@@ -180,7 +180,7 @@ async function handlePut(request, env, syncId, token) {
   return jsonResponse({ ok: true, updatedAt });
 }
 
-async function handleGet(env, syncId, token) {
+async function handleGet(env, syncId, token, metaOnly) {
   const record = await getRecord(env.DB, syncId);
   if (!record) {
     return errorResponse("not_found", 404);
@@ -188,6 +188,15 @@ async function handleGet(env, syncId, token) {
   const authHash = await sha256Hex(token);
   if (!timingSafeEqual(record.auth_hash, authHash)) {
     return errorResponse("unauthorized", 401);
+  }
+
+  // ?meta=1：准实时轮询只查更新时间/设备，不下 blob（省流量）。
+  if (metaOnly) {
+    return jsonResponse({
+      exists: true,
+      updatedAt: record.updated_at,
+      device: record.device,
+    });
   }
 
   const { results } = await env.DB.prepare(
@@ -267,7 +276,8 @@ export default {
         case "PUT":
           return await handlePut(request, env, syncId, token);
         case "GET":
-          return await handleGet(env, syncId, token);
+          return await handleGet(env, syncId, token,
+            url.searchParams.get("meta") === "1");
         case "DELETE":
           return await handleDelete(env, syncId, token);
         default:

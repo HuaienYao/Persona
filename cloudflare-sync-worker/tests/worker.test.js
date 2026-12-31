@@ -387,3 +387,22 @@ test("未知路径 404，不支持的方法 405", async () => {
   });
   assert.equal(post.status, 405);
 });
+
+test("GET ?meta=1 只返回更新时间/设备，不带 blob", async () => {
+  const env = makeEnv();
+  await call(env, "PUT", `/v1/sync/${SYNC_ID}`, {
+    token: TOKEN,
+    body: putBody("QUJD", 223456, "desktop"),
+  });
+  const meta = await call(env, "GET", `/v1/sync/${SYNC_ID}?meta=1`, {
+    token: TOKEN,
+  });
+  assert.equal(meta.status, 200);
+  assert.deepEqual(meta.json, {
+    exists: true, updatedAt: 223456, device: "desktop",
+  });
+  const missing = await call(env, "GET", "/v1/sync/nope-sync-id?meta=1", {
+    token: TOKEN,
+  });
+  assert.equal(missing.status, 404);
+});

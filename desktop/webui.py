@@ -776,10 +776,15 @@ class WebUI:
         with self.lock:
             self.store.suppress_change = True
             try:
-                profiles, groups, pool, stats = cloudsync.pull_and_merge(
+                got = cloudsync.pull_and_merge(
                     cfg["worker_url"], cfg["sync_id"], cfg["password"],
                     self.store.profiles, self.store.groups,
                     proxy_pool=self.store.proxy_pool)
+                if got is None:
+                    return {"msg": "远端暂无数据：先在任一端上传，"
+                                   "或检查同步 ID 是否填对。"}
+                # 带 proxy_pool 时返回 5 元组（末尾 meta），勿按 4 个解包
+                profiles, groups, pool, stats, meta = got
                 self.store.profiles = profiles
                 self.store.groups = groups
                 self.store.proxy_pool = pool
@@ -790,8 +795,11 @@ class WebUI:
                     A.build_extension(self.store, p)
             finally:
                 self.store.suppress_change = False
-        A.cloud_record_result(self.store, cfg, "已下载合并")
-        return {"msg": f"已下载合并：{stats}"}
+        A.cloud_record_result(self.store, cfg, "已下载合并",
+                              meta.get("updated_at") or None)
+        return {"msg": f"已下载合并：新增 {stats['added']}，"
+                       f"覆盖 {stats['overwritten']}，"
+                       f"保留本机 {stats['kept']}"}
 
     def act_cloud_clear(self, v):
         cfg = self._cloud_cfg(v, save=True)
@@ -1073,10 +1081,38 @@ class WebUI:
                 except Exception:
                     pass
 
+    CLOUD_POLL_SECONDS = 30
+
+    def _cloud_poll_once(self):
+        """准实时同步一轮：自动同步开启时查云端更新时间，
+        有新版才下载合并（界面靠既有 3.5 秒状态轮询自动刷新）。
+        本机有未推送改动时跳过本轮——推送路径会先拉合并再上传，
+        避免本地新改动被旧云端覆盖。返回是否执行了下载合并。"""
+        cfg = cloudsync.load_config(self.store.root)
+        if not cfg.get("auto") or not cloudsync.config_ready(cfg):
+            return False
+        if self.cloud_dirty:
+            return False
+        meta = cloudsync.remote_meta(cfg["worker_url"], cfg["sync_id"],
+                                     cfg["password"])
+        known = int(cfg.get("last_remote_updated_at") or 0)
+        if not meta["exists"] or meta["updated_at"] <= known:
+            return False
+        self.act_cloud_pull({})
+        return True
+
+    def _cloud_sync_loop(self):
+        while not self._stop.wait(self.CLOUD_POLL_SECONDS):
+            try:
+                self._cloud_poll_once()
+            except Exception:
+                pass  # 网络抖动静默，下一轮再试
+
     def start_background(self):
         threading.Thread(target=self._approval_loop, daemon=True).start()
         threading.Timer(2.5, self.maybe_pool_health_check).start()
         threading.Thread(target=self._quota_loop, daemon=True).start()
+        threading.Thread(target=self._cloud_sync_loop, daemon=True).start()
         cfg = cloudsync.load_config(self.store.root)
         if cfg.get("auto") and cloudsync.config_ready(cfg):
             def _pull():

@@ -149,6 +149,11 @@ public final class CloudSync {
         return normalizeWorkerUrl(workerUrl) + "/v1/sync/" + syncId.trim();
     }
 
+    /** Lightweight poll URL: updatedAt/device only, no blob (?meta=1). */
+    public static String metaUrl(String workerUrl, String syncId) {
+        return syncUrl(workerUrl, syncId) + "?meta=1";
+    }
+
     public static String healthUrl(String workerUrl) {
         return normalizeWorkerUrl(workerUrl) + "/";
     }
@@ -208,6 +213,20 @@ public final class CloudSync {
             return r;
         } catch (IllegalArgumentException e) {
             throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("云端返回的数据无法解析：" + e.getMessage());
+        }
+    }
+
+    /** Parse a ?meta=1 response (no blob field required). */
+    public static Remote parseMeta(String json) {
+        try {
+            JSONObject o = new JSONObject(json.trim());
+            Remote r = new Remote();
+            r.blob = o.optString("blob", "");
+            r.updatedAt = o.optLong("updatedAt", 0);
+            r.device = o.optString("device", "");
+            return r;
         } catch (Exception e) {
             throw new IllegalArgumentException("云端返回的数据无法解析：" + e.getMessage());
         }
