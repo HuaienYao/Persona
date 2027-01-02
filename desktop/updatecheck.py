@@ -15,9 +15,21 @@ _ASSET_PREFIX = f"https://github.com/{REPO}/releases/download/"
 # Desktop download assets, in preference order per platform key.
 ASSETS = {
     "windows": "persona-desktop-windows-portable.zip",
+    # Apple Silicon 专用包只有一个 arm64 运行时，体积/文件数减半，
+    # 首次打开时 Gatekeeper 扫描快得多；Intel Mac 用双架构通用包。
+    "macos_arm64": "persona-desktop-macos-arm64.zip",
     "macos": "persona-desktop-macos-portable.zip",
     "lightweight": "fingerprint-browser-desktop.zip",
 }
+
+
+def platform_key(system, machine):
+    """更新下载该选哪个资产：Apple Silicon 优先 arm64 专用包。"""
+    if system.startswith("win"):
+        return "windows"
+    if system == "darwin":
+        return "macos_arm64" if machine in ("arm64", "aarch64") else "macos"
+    return "lightweight"
 
 
 def parse_version(s):

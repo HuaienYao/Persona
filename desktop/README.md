@@ -44,7 +44,8 @@
 |---|---|---|---|
 | 轻量版 | `fingerprint-browser-desktop.zip` | 约 100–200KB | 已装 Python 3.10+，或愿意装；Win/Mac/Linux 通用 |
 | 绿色免装版（Windows） | `persona-desktop-windows-portable.zip` | 几十 MB（带 Python 运行时） | 不想装 Python：解压双击 `千面.exe` |
-| 绿色免装版（Mac） | `persona-desktop-macos-portable.zip` | 几十 MB（带双架构运行时，Apple Silicon 与 Intel 通用） | 不想装 Python：解压双击 `千面.app` |
+| 绿色免装版（Mac Apple Silicon） | `persona-desktop-macos-arm64.zip` | 约 15MB（arm64 原生运行时，M 系列芯片推荐，启动快） | 不想装 Python：解压双击 `千面.app` |
+| 绿色免装版（Mac 通用） | `persona-desktop-macos-portable.zip` | 约 28MB（双架构运行时，Intel Mac 用这个） | 不想装 Python：解压双击 `千面.app` |
 
 绿色版仍需本机有 Chrome / Edge（浏览器不打包）；sing-box 核心仍不预装，
 用到节点时在界面里点「下载 sing-box 核心」按需下载（官方源 + 校验）。

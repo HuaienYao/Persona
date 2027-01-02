@@ -2540,8 +2540,8 @@ def run_gui_tk(data_root=None, browser_path=None):
         import tkinter as tk
         from tkinter import filedialog, messagebox, simpledialog, ttk
     except ImportError:
-        print("你的 Python 没带 Tkinter 图形库。Windows 官方版 Python 自带，"
-              "请从 python.org 重新安装并勾选 tcl/tk；或用命令行模式，"
+        print("当前运行时没带 Tkinter 图形库（绿色版为启动速度已裁剪）。"
+              "请改用轻量版（自装 Python）或命令行模式，"
               "运行 python app.py --help 看用法。", file=sys.stderr)
         return 1
 

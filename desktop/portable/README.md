@@ -3,8 +3,10 @@
 产物（不进仓库，放交付目录）：
 - `persona-desktop-windows-portable.zip`：`千面.exe`（Go 启动器，带千面图标）
   + `app/`（程序源码）+ `runtime/`（Python 3.12 运行时），数据在 exe 旁 `data/`。
+- `persona-desktop-macos-arm64.zip`：`千面.app`（Apple Silicon 专用，
+  单 arm64 运行时，启动快，M 系列推荐）。
 - `persona-desktop-macos-portable.zip`：`千面.app`（Apple Silicon + Intel
-  双架构运行时，启动脚本按 `uname -m` 选择），数据在
+  双架构运行时，启动脚本按 `uname -m` 选择，Intel Mac 用），数据在
   `~/Library/Application Support/千面 Persona/data/`。
 - 轻量版 `fingerprint-browser-desktop.zip` 也由同一脚本打包。
 
@@ -23,7 +25,8 @@
    `goversioninfo` 生成图标资源后
    `GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H windowsgui"`
    编 `launcher/main.go` 为 `千面.exe`。
-4. 跑 `python3 build_portable.py all`（裁剪运行时 test/idle/pdb 等，
+4. 跑 `python3 build_portable.py all`（深裁运行时 pip/Tk/unittest 等、
+   程序字节码预编译，
    中文文件名带 UTF-8 标志打包，保留 Mac 符号链接/可执行位）。
 
 无代码签名证书：Windows SmartScreen / Mac Gatekeeper 首次打开需手动放行，

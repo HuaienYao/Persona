@@ -45,6 +45,16 @@ class UpdateCheckTest(unittest.TestCase):
         self.assertNotIn("fingerprint-browser-desktop.zip", r["assets"])
         self.assertNotIn("android-fingerprint-browser-full.apk", r["assets"])
 
+    def test_platform_key(self):
+        self.assertEqual(updatecheck.platform_key("darwin", "arm64"),
+                         "macos_arm64")
+        self.assertEqual(updatecheck.platform_key("darwin", "x86_64"),
+                         "macos")
+        self.assertEqual(updatecheck.platform_key("win32", "AMD64"),
+                         "windows")
+        self.assertEqual(updatecheck.platform_key("linux", "x86_64"),
+                         "lightweight")
+
     def test_bad(self):
         self.assertIsNone(updatecheck.parse_latest({}))
         self.assertIsNone(updatecheck.parse_latest({"tag_name": "nightly"}))

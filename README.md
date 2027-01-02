@@ -59,7 +59,8 @@
 |---|---|---|---|
 | 轻量版 | `fingerprint-browser-desktop.zip` | 约 100–200KB | 已装 Python 3.10+：解压后 Windows 双击 `启动.bat`，macOS 双击 `start.command`；Win/Mac/Linux 通用 |
 | 绿色免装版（Windows） | `persona-desktop-windows-portable.zip` | 约 18MB（带 Python 运行时） | 不想装 Python：解压双击 `千面.exe` |
-| 绿色免装版（Mac） | `persona-desktop-macos-portable.zip` | 约 42MB（双架构运行时） | 不想装 Python：解压双击 `千面.app`，Apple Silicon 与 Intel 通用 |
+| 绿色免装版（Mac Apple Silicon） | `persona-desktop-macos-arm64.zip` | 约 15MB（arm64 原生运行时） | 不想装 Python：解压双击 `千面.app`，M 系列芯片推荐、启动快 |
+| 绿色免装版（Mac 通用） | `persona-desktop-macos-portable.zip` | 约 28MB（双架构运行时） | Intel Mac 用这个 |
 
 绿色版无代码签名，首次打开会有未知开发者警告，放行方法见包内 README。两类都使用本机 Chrome/Edge（浏览器不打包），每环境独立数据目录与代理；节点功能按需下载官方 sing-box 核心（用户点击确认后下载并校验 SHA-256）。界面为与手机版同审美的卡片式 Web UI，支持测速查 IP（含直连）、代理池、额度自动获取、审批提醒与 Muse 自动审批、群聊广播填充。
 

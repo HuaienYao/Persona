@@ -37,12 +37,14 @@ func main() {
 	}
 	data := filepath.Join(root, "data")
 	_ = os.MkdirAll(data, 0o755)
-	cmd := exec.Command(python, append([]string{app}, os.Args[1:]...)...)
+	// -S 跳过 site 初始化；字节码缓存写 data/.pycache，
+	// 首次启动编译后后续直接读缓存，启动更快。
+	args := append([]string{"-S", "-X", "utf8", app}, os.Args[1:]...)
+	cmd := exec.Command(python, args...)
 	cmd.Dir = filepath.Join(root, "app")
 	cmd.Env = append(os.Environ(),
 		"FP_BROWSER_DATA="+data,
-		"PYTHONUTF8=1",
-		"PYTHONDONTWRITEBYTECODE=1",
+		"PYTHONPYCACHEPREFIX="+filepath.Join(data, ".pycache"),
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Run(); err != nil {

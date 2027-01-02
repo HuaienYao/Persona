@@ -1020,9 +1020,9 @@ class WebUI:
         rel["current"] = A.APP_VERSION
         rel["newer"] = updatecheck.is_newer(rel["version"], A.APP_VERSION)
         rel["repo_url"] = updatecheck.REPO_URL
-        rel["platform"] = ("windows" if sys.platform.startswith("win")
-                           else "macos" if sys.platform == "darwin"
-                           else "lightweight")
+        import platform as _platform
+        rel["platform"] = updatecheck.platform_key(
+            sys.platform, _platform.machine())
         rel["asset_names"] = updatecheck.ASSETS
         return {"update": rel}
 
@@ -1224,8 +1224,11 @@ class WebUI:
                 pass  # 网络抖动静默，下一轮再试
 
     def start_background(self):
+        # 界面先出、重活后做：启动瞬间不和 Chrome 窗口抢 CPU/网络。
+        # 审批/额度/同步轮询本身先等待一轮；代理池探测与启动拉取
+        # 分别延后到窗口基本就绪之后（Mac 首次打开尤其明显）。
         threading.Thread(target=self._approval_loop, daemon=True).start()
-        threading.Timer(2.5, self.maybe_pool_health_check).start()
+        threading.Timer(10, self.maybe_pool_health_check).start()
         threading.Thread(target=self._quota_loop, daemon=True).start()
         threading.Thread(target=self._cloud_sync_loop, daemon=True).start()
         cfg = cloudsync.load_config(self.store.root)
@@ -1235,7 +1238,7 @@ class WebUI:
                     self.act_cloud_pull({})
                 except Exception:
                     pass
-            threading.Thread(target=_pull, daemon=True).start()
+            threading.Timer(6, _pull).start()
 
 
 ACTIONS = {name[4:]: name for name in dir(WebUI) if name.startswith("act_")}
@@ -1310,7 +1313,6 @@ def run_web_gui(app_module, data_root=None, browser_path=None,
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(ui))
     port = server.server_address[1]
     url = f"http://127.0.0.1:{port}/"
-    ui.start_background()
     print(f"千面 Persona 电脑版已启动：{url}（关闭窗口即退出）")
     if open_window:
         browser = app_module.find_browser(ui.browser())
@@ -1324,6 +1326,8 @@ def run_web_gui(app_module, data_root=None, browser_path=None,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             webbrowser.open(url)
+    # 窗口先拉起，后台自动化随后启动，不阻塞首屏
+    ui.start_background()
     # 心跳看门狗：窗口关闭后自动退出（首次心跳前不计时）
     def watchdog():
         while True:
@@ -2388,7 +2392,7 @@ function fmtPub(iso){if(!iso||iso.length<16)return "";
  String(d.getDate()).padStart(2,"0")+" "+String(d.getHours()).padStart(2,"0")+
  ":"+String(d.getMinutes()).padStart(2,"0");}
 function showUpdate(u){updateKnown=u.newer?u.version:null;markUpdateDot();
- const asset=u.assets[u.asset_names[u.platform]]||u.assets[u.asset_names.lightweight];
+ const asset=u.assets[u.asset_names[u.platform]]||u.assets[u.asset_names.macos]||u.assets[u.asset_names.lightweight];
  const dl=asset?asset.url:u.html_url;
  sheet(`<h2>检查更新</h2><div class="sub">github.com/HuaienYao/Persona</div>
  <div style="font-size:17px;font-weight:700;margin-top:10px">${u.newer?`发现新版 v${esc(u.version)}`:"已是最新版"}</div>

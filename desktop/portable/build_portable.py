@@ -72,9 +72,10 @@ esac
 DATA="$HOME/Library/Application Support/千面 Persona/data"
 mkdir -p "$DATA"
 export FP_BROWSER_DATA="$DATA"
-export PYTHONUTF8=1
-export PYTHONDONTWRITEBYTECODE=1
-exec "$CONTENTS/Resources/$RT/bin/python3" "$CONTENTS/Resources/app/app.py" "$@"
+# -S 跳过 site 初始化（包内无 site-packages）；字节码已预编译，
+# 个别重编译缓存写数据目录，不写 app 包内（也避免只读位置失败）。
+export PYTHONPYCACHEPREFIX="$DATA/.pycache"
+exec "$CONTENTS/Resources/$RT/bin/python3" -S -X utf8 "$CONTENTS/Resources/app/app.py" "$@"
 """
 
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
@@ -97,18 +98,50 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def trim_runtime(root: Path):
-    """裁剪与本程序无关的运行时部分（test/idle/pdb/头文件等）。"""
+    """深裁与本程序无关的运行时（启动速度关键：Mac 首次打开
+    Gatekeeper 要逐个扫描包内文件，文件数越少越快）。
+    本程序只用标准库的 http/urllib/json/ssl 等，pip、Tk、
+    unittest、lib2to3 等全部不用（Web UI 为主界面，Tk 旧界面
+    在绿色版不可用、失败时提示改用轻量版）。"""
     drop_dirs = {"test", "idlelib", "turtledemo", "ensurepip", "__pycache__",
-                 "include", "libs", "Scripts", "share"}
+                 "include", "libs", "Scripts", "share", "site-packages",
+                 "lib2to3", "unittest", "pydoc_data", "tkinter",
+                 "turtle.py", "pydoc.py"}
     for p in sorted(root.rglob("*"), reverse=True):
         if p.is_dir() and p.name in drop_dirs:
             shutil.rmtree(p, ignore_errors=True)
-        elif p.is_file() and p.suffix in (".pdb", ".lib", ".a"):
+        elif p.is_file() and (p.suffix in (".pdb", ".lib", ".a")
+                              or p.name in drop_dirs):
+            p.unlink()
+    # Tcl/Tk 运行时库（lib/tcl9.0、lib/tk9.0、itcl/thread 等）
+    lib = root / "lib"
+    if lib.is_dir():
+        for p in lib.iterdir():
+            if p.is_dir() and p.name.split("-")[0].rstrip("0123456789.") in (
+                    "tcl", "tk", "itcl", "thread", "tdbc"):
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.is_file() and ("tcl" in p.name or "libtk" in p.name):
+                p.unlink()
+    # 用不到的 C 扩展（Tk/curses/sqlite/测试钩子等）
+    for p in root.rglob("lib-dynload/*"):
+        if p.is_file() and p.name.split(".")[0] in (
+                "_tkinter", "_curses", "_curses_panel", "_sqlite3",
+                "_dbm", "_gdbm", "audioop", "_lsprof", "_crypt",
+                "readline", "_xxsubinterpreters", "_xxinterpchannels",
+                "_xxtestfuzz", "xxsubtype"):
             p.unlink()
     # config-* 构建目录（mac）
     for p in root.rglob("config-*"):
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
+
+
+def precompile(root: Path):
+    """预编译字节码（hash 校验模式，解压改 mtime 也不失效），
+    启动时不再逐个编译源码。只编 .py 所在目录。"""
+    import compileall
+    compileall.compile_dir(root, quiet=2, invalidation_mode=2,
+                           workers=4)
 
 
 def copy_app(dst: Path):
@@ -174,32 +207,46 @@ def build_windows():
     shutil.copy2(BUILD / "千面.exe", root / "千面.exe")
     (root / "README-先看我.md").write_text(WIN_README, encoding="utf-8")
     copy_app(root / "app")
+    precompile(root / "app")
     runtime = root / "runtime"
     shutil.copytree(BUILD / "x-win/python", runtime, symlinks=True)
     trim_runtime(runtime)
     zip_dir(root, OUT / "persona-desktop-windows-portable.zip")
 
 
-def build_macos():
-    stage = BUILD / "stage-mac"
+def build_macos(arm64_only=False):
+    """arm64_only=True 出 Apple Silicon 专用包（单运行时，
+    文件数/体积减半，首次打开扫描快）；False 为双架构通用包。"""
+    tag = "arm64" if arm64_only else "portable"
+    stage = BUILD / f"stage-mac-{tag}"
     shutil.rmtree(stage, ignore_errors=True)
-    root = stage / "persona-desktop-macos-portable"
+    root = stage / f"persona-desktop-macos-{tag}"
     contents = root / "千面.app/Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Resources").mkdir(parents=True)
-    (root / "README-先看我.md").write_text(MAC_README, encoding="utf-8")
+    readme = MAC_README
+    if arm64_only:
+        readme = readme.replace(
+            "**Apple Silicon 与 Intel 通用**：包内带双架构运行时，启动时\n按芯片自动选择。",
+            "**Apple Silicon（M 系列芯片）专用**：只带 arm64 原生运行时，"
+            "启动更快；Intel Mac 请下双架构通用包"
+            " persona-desktop-macos-portable.zip。")
+    (root / "README-先看我.md").write_text(readme, encoding="utf-8")
     (contents / "Info.plist").write_text(INFO_PLIST, encoding="utf-8")
     script = contents / "MacOS/千面"
     script.write_text(MAC_SCRIPT, encoding="utf-8")
     script.chmod(0o755)
     shutil.copy2(BUILD / "qianmian.icns", contents / "Resources/qianmian.icns")
     copy_app(contents / "Resources/app")
-    for src, name in (("x-mac-arm", "runtime-arm64"),
-                      ("x-mac-x64", "runtime-x86_64")):
+    precompile(contents / "Resources/app")
+    runtimes = [("x-mac-arm", "runtime-arm64")]
+    if not arm64_only:
+        runtimes.append(("x-mac-x64", "runtime-x86_64"))
+    for src, name in runtimes:
         runtime = contents / "Resources" / name
         shutil.copytree(BUILD / src / "python", runtime, symlinks=True)
         trim_runtime(runtime)
-    zip_dir(root, OUT / "persona-desktop-macos-portable.zip")
+    zip_dir(root, OUT / f"persona-desktop-macos-{tag}.zip")
 
 
 if __name__ == "__main__":
@@ -209,4 +256,5 @@ if __name__ == "__main__":
     if which in ("all", "win"):
         build_windows()
     if which in ("all", "mac"):
+        build_macos(arm64_only=True)
         build_macos()
